@@ -7,6 +7,7 @@
 #
 # EXPORTED FUNCTIONS:
 #   - annotate_favor()   Annotate variants with FAVOR scores (CSV / aGDS output)
+#   - favor_fields()     The names a FAVOR database offers to annotate_favor()
 #
 # INTERNAL HELPERS (selected):
 #   - .favor_annotate_rows()                   match every input row and extract features
@@ -15,7 +16,9 @@
 #   - .favor_rsid_check()                      input rsID against the matched row's (D9)
 #   - .favor_position_values()                 position-only aggregation (SNV rows, D10)
 #   - .favor_csv_rows() / .favor_parquet_rows() database rows at the cohort's positions
-#   - .favor2_leaf_paths()                     Parquet leaf columns by dotted path
+#   - .favor2_leaf_table() / .favor2_leaf_paths() Parquet leaf columns by dotted path,
+#                                              with type and whether under a list
+#   - .favor_report_skipped()                  message or warning for names not written
 #   - .favor2_field_map() / .favor2_serialize() FAVOR 2.0 sources and v1-layout strings
 #   - .favor_provenance()                      provenance attributes for the aGDS
 #   - .create_agds_from_gds()                  aGDS output for GDS input
@@ -68,7 +71,14 @@
 #'   coding masks read, so an aGDS built with the default is directly scannable
 #'   by every built-in variant category. Fields the database does not carry are
 #'   skipped and reported (FAVOR 2.0 lacks four older APC versions, so the
-#'   default yields 26 fields there).
+#'   default yields 26 fields there). A name outside this set is taken as a
+#'   column of the database and written under that name: on FAVOR 2.0 the
+#'   dotted path of a column that holds one value per variant, for example
+#'   \code{"dbnsfp.revel"}, and on FAVOR v1 a column of the chunk files.
+#'   \code{\link{favor_fields}} lists the names a database offers. The entry
+#'   \code{"default"} stands for the default set, so
+#'   \code{c("default", "dbnsfp.revel")} adds one column to it. See
+#'   "Other columns of the database" in Details.
 #' @param output_csv Character or NULL. If provided, saves annotated results
 #'   to CSV file at this path
 #' @param output_agds Character or NULL. If provided, saves annotated results
@@ -169,6 +179,33 @@
 #' The users obtain the database from the FAVOR team; GLOWr does not
 #' redistribute it.
 #'
+#' \strong{Other columns of the database.} A requested name is resolved in
+#' this order: one of the 30 default names, read from its mapped source; then
+#' a column of the database by its own name. On FAVOR 2.0 a column is written
+#' when it holds one value per variant, that is, when it is not under a list.
+#' A number or a logical column is returned as a number (TRUE is 1 and FALSE
+#' is 0) and a text column as text, and the node of the aGDS carries the name
+#' as written. Every number is a double, so an integer beyond 2^53 is rounded.
+#' A date, a time or a binary column is not written. A column that holds a list per variant (for example the
+#' AlphaMissense predictions per transcript) is not written, apart from the
+#' three default fields that are rebuilt from lists (\code{genehancer},
+#' \code{genecode_comprehensive_info} and
+#' \code{genecode_comprehensive_exonic_info}). The key columns
+#' \code{position}, \code{ref_vcf} and \code{alt_vcf} and the result columns
+#' \code{VarInfo}, \code{match_tier}, \code{favor_key}, \code{rsid_check},
+#' \code{variant_id} and \code{rsID} are reserved names, and so is every name
+#' that begins with a dot. A default name is read only from a column that
+#' occurs once in the file and is of a written kind. A name that is not
+#' written is reported: a default name that the database does not carry by a
+#' message (when \code{verbose} is 1 or more), and any other name by a warning
+#' that gives the reason. The call still writes the other features. On FAVOR
+#' v1, a column outside the default set is text when it holds text in the
+#' first 1000 rows of the chunk or of the chromosome's first chunk, or in the
+#' rows that are read. A date or a time counts as text and is kept as the file
+#' writes it. Otherwise the column is a number. A column that is text in one
+#' chunk is text in all, so a number of another chunk is then returned as the
+#' text R writes for it.
+#'
 #' \strong{Matching (the lookup key is rewritten, never the data):}
 #' Each input row is classified as an SNV (REF and ALT each one of A, C, G, T),
 #' an indel (A/C/G/T strings, not both of length one), a position-only key
@@ -268,6 +305,7 @@
 #' variation. Nucleic Acids Research, 54(D1), D1405-D1414. doi:10.1093/nar/gkaf1217
 #'
 #' @seealso
+#' \code{\link{favor_fields}} for the names a database offers
 #' \code{\link{prepare_PI_case_data}} for case variant preparation
 #' \code{\link{prepare_PI_control_data}} for control variant preparation
 #' \code{\link{get_PI}} for PI estimation using annotated variants
@@ -520,6 +558,131 @@ annotate_favor <- function(
   return(annotated)
 }
 
+
+#' Names a FAVOR Database Offers to annotate_favor()
+#'
+#' @description
+#' Lists every name that can be written in the \code{features} argument of
+#' \code{\link{annotate_favor}} for one database: the default names with the
+#' database columns they are read from, and every other column of the database
+#' by its own name. For each name the table says whether
+#' \code{annotate_favor()} writes it, and if not, why.
+#'
+#' @param favor_db_path Character. The database directory, as for
+#'   \code{annotate_favor()}.
+#' @param favor_db_format Character. "auto" (default), "csv" or "parquet", as
+#'   for \code{annotate_favor()}.
+#' @param names Character vector or NULL. NULL (default) lists every name the
+#'   database offers. With names, the table has one row per distinct name, in
+#'   the order of first occurrence (the entry \code{"default"} expanded to the
+#'   default names, as in \code{annotate_favor()}), so that a request can be
+#'   checked before \code{annotate_favor()} runs: a name that is not a column
+#'   of the database gets \code{writable} FALSE and a reason that offers the
+#'   nearest names when there are any.
+#' @param chr Character or NULL. The chromosome whose database file is read,
+#'   for example \code{"22"}. NULL (default) reads one file of the database
+#'   (see Details). Give it when the files of a database may differ in their
+#'   columns: \code{annotate_favor()} resolves a request against each file it
+#'   reads.
+#'
+#' @return A data.frame with one row per name:
+#'   \itemize{
+#'     \item \code{name}: what to write in \code{features}.
+#'     \item \code{source}: the database column or columns it is read from
+#'       (NA when the database has none).
+#'     \item \code{type}: "number", "text", "logical" (written as a number, 1
+#'       for TRUE and 0 for FALSE), "list" (several values per variant) or
+#'       "other"; NA for a name that is not a column of the database.
+#'     \item \code{writable}: whether \code{annotate_favor()} writes it.
+#'     \item \code{reason}: why not, when \code{writable} is FALSE; "" otherwise.
+#'     \item \code{in_default}: whether the name is in the default set.
+#'   }
+#'   Without \code{names}, the default names come first, in their order, then
+#'   the other columns in the database's order.
+#'
+#' @details
+#' FAVOR 2.0: the schema of one \code{chromosome_<N>.parquet} file is read (its
+#' footer only): the file of \code{chr}, or the smallest file. The files of a
+#' release share their columns. A column is writable when it holds one value
+#' per variant and that value is a number, a logical or text. A column under a
+#' list holds several values per variant and is not written, apart from the
+#' three default fields that are rebuilt from lists. A date, a time or a
+#' binary column is not written either. An integer is returned as a double, so
+#' an integer beyond 2^53 is rounded. Requires the \pkg{arrow} package.
+#'
+#' FAVOR v1: the header and the first 1000 rows of one chunk file are read: the
+#' first chunk of \code{chr}, or the first chunk of the database. The type of a
+#' column outside the default set is the type those rows have, so it is a
+#' statement about the first rows only: a column whose first 1000 values are
+#' empty or numbers is listed as a number, and \code{annotate_favor()} returns
+#' it as text when a later value is text.
+#'
+#' The table and \code{annotate_favor()} resolve a name by the same rules, so
+#' for the file that was read they agree on which names are written and why
+#' not.
+#'
+#' @examples
+#' \dontrun{
+#' fields <- favor_fields("data/favor2-db/FAVOR2.0")
+#' # The names under the dbNSFP group that can be requested
+#' subset(fields, writable & grepl("^dbnsfp\\.", name), c(name, type))
+#' annotate_favor("data/chr22.gds", "data/favor2-db/FAVOR2.0",
+#'                features = c("cadd_phred", "dbnsfp.revel"),
+#'                output_agds = "results/chr22_favor2.gds")
+#' # Check a request first: one row per name, with the reason for a name that
+#' # would not be written
+#' favor_fields("data/favor2-db/FAVOR2.0", names = c("cadd_phred", "revel"))
+#' }
+#'
+#' @seealso \code{\link{annotate_favor}}
+#' @export
+favor_fields <- function(favor_db_path, favor_db_format = c("auto", "csv", "parquet"),
+                         names = NULL, chr = NULL) {
+  favor_db_format <- match.arg(favor_db_format)
+  if (!is.null(names) && !is.character(names)) stop("names must be a character vector or NULL")
+  if (!is.null(chr) && !(length(chr) == 1L && !is.na(chr))) stop("chr must be one chromosome or NULL")
+  if (!is.character(favor_db_path) || length(favor_db_path) != 1L || !dir.exists(favor_db_path)) {
+    stop("FAVOR database directory not found: ", paste(favor_db_path, collapse = ", "))
+  }
+  backend <- .favor_resolve_backend(favor_db_path, favor_db_format)
+  defaults <- .default_favor_features()
+  chr <- if (is.null(chr)) NULL else sub("^chr", "", as.character(chr))
+
+  if (backend == "parquet") {
+    if (!requireNamespace("arrow", quietly = TRUE)) {
+      stop("Package 'arrow' is required for the FAVOR 2.0 Parquet backend.")
+    }
+    files <- list.files(favor_db_path, pattern = "^chromosome_.*\\.parquet$", full.names = TRUE)
+    if (!length(files)) stop("No chromosome_*.parquet file in: ", favor_db_path)
+    if (is.null(chr)) {
+      file <- files[which.min(file.size(files))]   # only the footer is read, and the smallest file has the smallest
+    } else {
+      file <- file.path(favor_db_path, paste0("chromosome_", chr, ".parquet"))
+      if (!file.exists(file)) stop("FAVOR 2.0 file not found: ", file)
+    }
+    lt <- .favor2_leaf_table(arrow::ParquetFileReader$create(file)$GetSchema())
+    all_names <- c(defaults, setdiff(unique(lt$path), defaults))
+    resolve <- function(nms) .favor2_resolve_names(lt, nms)
+  } else {
+    files <- list.files(favor_db_path, pattern = "^chr[^_]+_[0-9]+\\.csv$", full.names = TRUE)
+    if (!length(files)) stop("No chr*_*.csv chunk file in: ", favor_db_path)
+    if (!is.null(chr)) {
+      files <- files[startsWith(basename(files), paste0("chr", chr, "_"))]
+      if (!length(files)) stop("No FAVOR chunk file of chromosome ", chr, " in: ", favor_db_path)
+    }
+    head_rows <- data.table::fread(files[1], nrows = 1000L, integer64 = "double",
+                                   data.table = FALSE, showProgress = FALSE)
+    all_names <- c(defaults, setdiff(names(head_rows), defaults))
+    resolve <- function(nms) .favor_csv_resolve_names(names(head_rows), head_rows, nms)
+  }
+  everything <- resolve(all_names)
+  out <- if (is.null(names)) everything else resolve(.favor_expand_default(names))
+  out <- .favor_add_nearest(out, everything$name[everything$writable])
+  out$in_default <- out$name %in% defaults
+  rownames(out) <- NULL
+  out
+}
+
 #################### INTERNAL HELPER FUNCTIONS ####################
 
 #################### Matching core (both backends) ####################
@@ -561,6 +724,13 @@ annotate_favor <- function(
   rcheck <- rep(NA_character_, n)
   # The input's rsIDs as evidence (never a lookup key): NA where none is given.
   chip_rs <- .favor_norm_rsid(if (is.null(rsid)) rep(NA_character_, n) else rsid)
+  # Each name once, and never a reserved name: the readers use position, ref_vcf
+  # and alt_vcf as their own columns, and the others are columns of the result.
+  requested <- .favor_expand_default(features)
+  reserved <- requested[.favor_is_reserved(requested)]
+  features <- setdiff(requested, reserved)
+  # Why a name is not written, as the reader of the first file that refused it says.
+  reasons <- stats::setNames(rep(.favor_reserved_reason(), length(reserved)), reserved)
   str_feats <- .favor_string_features()
   # Typed NA per feature: an untyped (logical) all-NA column would be written to
   # the GDS as an integer node.
@@ -594,6 +764,12 @@ annotate_favor <- function(
     files_read <- union(files_read, got$files)
     served <- union(served, got$served)
     missing_feats <- union(missing_feats, got$missing)
+    reasons <- c(reasons, got$reasons[!names(got$reasons) %in% names(reasons)])   # by position: "" is a possible name
+    # The type of a column comes from the database: a text column outside the
+    # catalog's ten gets a character result vector (it was initialized numeric).
+    for (f in names(got$types)) {
+      if (got$types[[f]] == "text" && !is.character(vals[[f]])) vals[[f]] <- as.character(vals[[f]])
+    }
 
     # Allele-bearing rows: one database row per input row, or a reason.
     al <- idx[keys$class[idx] %in% c("snv", "indel")]
@@ -646,12 +822,17 @@ annotate_favor <- function(
     }
   }
 
-  # Features the database does not carry are dropped from the output and
-  # reported, rather than written as all-missing nodes.
-  missing_feats <- setdiff(missing_feats, served)
-  if (length(missing_feats) && verbose >= 1) {
-    message(sprintf("  Requested features not in this database, skipped: %s",
-                    paste(missing_feats, collapse = ", ")))
+  # Features that are not served are dropped from the output and reported,
+  # rather than written as all-missing nodes: a default-set name the database
+  # does not carry by a message, any other name by a warning with its reason.
+  missing_feats <- requested[requested %in% c(reserved, setdiff(missing_feats, served))]
+  .favor_report_skipped(missing_feats, reasons, verbose)
+  # When no database file was read at all, no reader gave the types. The request is
+  # kept as missing columns, and a text column has to be a text column: the type is
+  # taken from the listing of the database, where it can be read.
+  if (!length(files_read)) {
+    listed <- tryCatch(favor_fields(favor_db_path, backend, names = features), error = function(e) NULL)
+    for (f in listed$name[listed$type %in% "text"]) vals[[f]] <- rep(NA_character_, n)
   }
   # When no database file was read at all, keep the request as typed NA columns.
   keep <- if (length(files_read)) features[features %in% served] else features
@@ -956,6 +1137,249 @@ annotate_favor <- function(
 }
 
 
+#' The Requested Names, Each Once, With the Entry "default" Expanded
+#'
+#' @description The entry "default" in a list of features stands for the
+#'   default set. It is replaced in place by the default names, and every name
+#'   is kept once, at its first position.
+#' @keywords internal
+#' @noRd
+.favor_expand_default <- function(features) {
+  features <- as.character(features)
+  at <- match("default", features)
+  if (!is.na(at)) {
+    features <- c(features[seq_len(at - 1L)], .default_favor_features(), features[-seq_len(at)])
+    features <- features[features != "default"]     # a second "default" adds nothing
+  }
+  unique(features)
+}
+
+
+#' Names That Cannot Be Requested as Features
+#'
+#' @description The key columns, which the database readers use as their own
+#'   columns, and the columns of the result table and of a GDS input. See
+#'   \code{.favor_is_reserved()} for the whole rule.
+#' @keywords internal
+#' @noRd
+.favor_reserved_names <- function() {
+  c("position", "ref_vcf", "alt_vcf", "VarInfo", "match_tier", "favor_key",
+    "rsid_check", "variant_id", "rsID")
+}
+
+
+#' Whether a Name Is Reserved
+#'
+#' @description The nine names of \code{.favor_reserved_names()}, and every
+#'   name that begins with a dot. The readers keep columns of their own beside
+#'   the requested features (the row's rsID as \code{.rsid}, and the inputs of
+#'   the three rebuilt fields), all under names that begin with a dot, so such a
+#'   name can never be a feature.
+#' @keywords internal
+#' @noRd
+.favor_is_reserved <- function(names) {
+  !is.na(names) & (names %in% .favor_reserved_names() | startsWith(names, "."))
+}
+
+
+#' @keywords internal
+#' @noRd
+.favor_reserved_reason <- function() "a reserved name: the annotator uses it for its own columns"
+
+
+#' Why a Name Is Not Written, When the Rule Does Not Depend on the File
+#'
+#' @description An empty or missing name, the shorthand \code{default} and a
+#'   reserved name are refused on both backends. Returns the reason, or NA when
+#'   none of the three applies.
+#' @keywords internal
+#' @noRd
+.favor_fixed_refusal <- function(nm) {
+  if (is.na(nm) || !nzchar(nm)) return("an empty or missing name")
+  if (nm == "default") return("`default` is the shorthand for the default set, not a column name")
+  if (.favor_is_reserved(nm)) return(.favor_reserved_reason())
+  NA_character_
+}
+
+
+#' The Names of a FAVOR 2.0 File: Source, Type, Whether Written, and Why Not
+#'
+#' @description
+#' The one place that decides how a name is read from a Parquet file. The
+#' listing \code{favor_fields()}, the reader \code{.favor_parquet_rows()} and
+#' the report of skipped names all call it, so they give one answer for one
+#' file. In order: an empty name, the shorthand \code{default} and a reserved
+#' name are refused. A default name is read from its mapped source and from
+#' nowhere else, also when the file has a column of that name. Any other name
+#' is a leaf column by its own name: written when it holds one value per row
+#' and is a number, a logical or text.
+#'
+#' @param lt The leaf table of the file (\code{.favor2_leaf_table()}).
+#' @param names Character vector of names.
+#' @return data.frame(name, source, type, writable, reason), one row per name.
+#' @keywords internal
+#' @noRd
+.favor2_resolve_names <- function(lt, names) {
+  fm <- .favor2_field_map()
+  defaults <- .default_favor_features()
+  str_feats <- .favor_string_features()
+  one <- function(nm) {
+    fixed <- .favor_fixed_refusal(nm)
+    if (!is.na(fixed)) {
+      k <- if (is.na(nm)) integer(0) else which(lt$path == nm)   # a refused name can still be a column
+      return(list(if (length(k)) nm else NA_character_,
+                  if (length(k) == 1L) (if (lt$in_list[k]) "list" else lt$class[k]) else NA_character_,
+                  FALSE, fixed))
+    }
+    if (nm %in% defaults) {
+      is_scalar <- nm %in% names(fm$scalar)
+      src <- if (is_scalar) unname(fm$scalar[[nm]])
+             else if (nm %in% names(fm$nested)) unlist(lapply(fm$nested[[nm]], `[[`, "leaves"), use.names = FALSE)
+             else character(0)
+      # Each column a default name is read from has to occur once. A scalar default
+      # also has to be a one-value column of a written type, like any other column.
+      # Only the three rebuilt fields are read from lists.
+      n_found <- vapply(src, function(p) sum(lt$path == p), 1L)
+      why <- if (!length(src) || any(n_found == 0L)) {
+        if (nm %in% fm$absent) "FAVOR 2.0 does not carry this older score version"
+        else "this database lacks the columns it is read from"
+      } else if (any(n_found > 1L)) {
+        sprintf("two columns of the database have the name %s, which it is read from", src[n_found > 1L][1])
+      } else if (is_scalar && lt$in_list[match(src, lt$path)]) {
+        sprintf("the column %s, which it is read from, holds a list per variant", src)
+      } else if (is_scalar && lt$class[match(src, lt$path)] == "other") {
+        sprintf("the column %s, which it is read from, has the type %s, which is not written",
+                src, lt$type[match(src, lt$path)])
+      } else ""
+      return(list(if (length(src)) paste(src, collapse = ", ") else NA_character_,
+                  if (nm %in% str_feats) "text" else "number", !nzchar(why), why))
+    }
+    k <- which(lt$path == nm)
+    if (!length(k)) return(list(NA_character_, NA_character_, FALSE, "not a column of this database"))
+    if (length(k) > 1L) return(list(nm, NA_character_, FALSE, "two columns of the database have this name"))
+    if (lt$in_list[k]) return(list(nm, "list", FALSE, "holds a list per variant, which is not written"))
+    if (lt$class[k] == "other") {
+      return(list(nm, "other", FALSE, paste0("the column type ", lt$type[k], " is not written")))
+    }
+    list(nm, lt$class[k], TRUE, "")
+  }
+  res <- lapply(as.character(names), one)
+  data.frame(name = as.character(names),
+             source = vapply(res, `[[`, "", 1L), type = vapply(res, `[[`, "", 2L),
+             writable = vapply(res, `[[`, TRUE, 3L), reason = vapply(res, `[[`, "", 4L),
+             stringsAsFactors = FALSE)
+}
+
+
+#' The Names of a FAVOR v1 Chunk: Source, Type, Whether Written, and Why Not
+#'
+#' @description The CSV counterpart of \code{.favor2_resolve_names()}: a name
+#'   is written when it is a column of the chunk's header, apart from the
+#'   refusals that hold on both backends. The type of a default name is fixed.
+#'   The type of another column is the type its values have in \code{sample},
+#'   the first rows of the chunk, and NA without a sample.
+#' @param header Character vector, the column names of the chunk.
+#' @param sample data.frame of the chunk's first rows, or NULL.
+#' @param names Character vector of names.
+#' @return data.frame(name, source, type, writable, reason), one row per name.
+#' @keywords internal
+#' @noRd
+.favor_csv_resolve_names <- function(header, sample, names) {
+  defaults <- .default_favor_features()
+  str_feats <- .favor_string_features()
+  one <- function(nm) {
+    fixed <- .favor_fixed_refusal(nm)
+    if (!is.na(fixed)) {
+      is_col <- !is.na(nm) && nm %in% header
+      return(list(if (is_col) nm else NA_character_,
+                  if (is_col && !is.null(sample)) (if (.favor_csv_is_text(sample[[nm]])) "text" else "number") else NA_character_,
+                  FALSE, fixed))
+    }
+    have <- nm %in% header
+    if (nm %in% defaults) {
+      return(list(if (have) nm else NA_character_, if (nm %in% str_feats) "text" else "number", have,
+                  if (have) "" else "this database lacks the column"))
+    }
+    if (!have) return(list(NA_character_, NA_character_, FALSE, "not a column of this database"))
+    if (sum(header == nm) > 1L) return(list(nm, NA_character_, FALSE, "two columns of the database have this name"))
+    type <- if (is.null(sample)) NA_character_ else if (.favor_csv_is_text(sample[[nm]])) "text" else "number"
+    list(nm, type, TRUE, "")
+  }
+  res <- lapply(as.character(names), one)
+  data.frame(name = as.character(names),
+             source = vapply(res, `[[`, "", 1L), type = vapply(res, `[[`, "", 2L),
+             writable = vapply(res, `[[`, TRUE, 3L), reason = vapply(res, `[[`, "", 4L),
+             stringsAsFactors = FALSE)
+}
+
+
+#' Offer the Nearest Writable Names for a Name That Is Not a Column
+#'
+#' @description For each row whose reason is "not a column of this database",
+#'   appends up to three writable names: first a name whose last element (the
+#'   text after its last dot) is the requested name, then names within a small
+#'   edit distance of it, as a whole or in their last element. The distance
+#'   allowed is 1 for a name of three or four characters and 2 for five
+#'   characters, growing to a fifth of the length. A name of fewer than three
+#'   characters gets exact last-element matches only, because everything is
+#'   near a very short name.
+#' @param res A table from one of the two resolvers.
+#' @param candidates Character vector, the writable names of the file.
+#' @return \code{res} with the reasons extended.
+#' @keywords internal
+#' @noRd
+.favor_add_nearest <- function(res, candidates) {
+  candidates <- unique(candidates[!is.na(candidates) & nzchar(candidates)])
+  if (!length(candidates)) return(res)
+  last <- sub("^.*\\.", "", candidates)
+  for (i in which(res$reason == "not a column of this database")) {
+    nm <- res$name[i]
+    near <- candidates[last == nm]
+    n_char <- nchar(nm)
+    if (n_char >= 3L) {
+      limit <- if (n_char <= 4L) 1L else max(2L, n_char %/% 5L)
+      d <- pmin(utils::adist(nm, candidates)[1L, ], utils::adist(nm, last)[1L, ])
+      o <- order(d)
+      near <- c(near, candidates[o][d[o] <= limit])
+    }
+    near <- utils::head(unique(near), 3L)
+    if (length(near)) res$reason[i] <- paste0(res$reason[i], "; nearest: ", paste(near, collapse = ", "))
+  }
+  res
+}
+
+
+#' Report the Requested Features That Were Not Written
+#'
+#' @description A name of the default set that the database does not carry is
+#'   reported by a message, as before: every default call on FAVOR 2.0 meets
+#'   the four older aPC versions, and a reduced v1 database lacks more. Any
+#'   other name raises one warning that gives each name with its reason. The
+#'   reasons are those of the reader that refused the name, so they describe
+#'   the file that was read.
+#' @param skipped Character vector of names, in the order requested.
+#' @param reasons Named character vector, the reason of each skipped name.
+#' @keywords internal
+#' @noRd
+.favor_report_skipped <- function(skipped, reasons, verbose = 1) {
+  if (!length(skipped)) return(invisible(NULL))
+  in_default <- skipped %in% .default_favor_features()
+  if (any(in_default) && verbose >= 1) {
+    message(sprintf("  Default features that this database does not carry, skipped: %s",
+                    paste(skipped[in_default], collapse = ", ")))
+  }
+  other <- skipped[!in_default]
+  if (!length(other)) return(invisible(NULL))
+  why <- unname(reasons)[match(other, names(reasons))]   # match(), because "" is a possible name
+  why[is.na(why)] <- "not written"
+  shown <- ifelse(is.na(other) | !nzchar(other), "\"\"", other)
+  warning(sprintf(paste0("annotate_favor(): %d requested feature(s) not written: %s. ",
+                         "favor_fields() lists the names this database offers."),
+                  length(other), paste0(shown, " (", why, ")", collapse = "; ")), call. = FALSE)
+  invisible(NULL)
+}
+
+
 #' Choose the Database Backend
 #'
 #' @description "auto": Parquet when the directory holds chromosome_*.parquet
@@ -1012,6 +1436,34 @@ annotate_favor <- function(
 
 #################### CSV backend (FAVOR v1) ####################
 
+#' The Columns of a Chunk That Hold Text in Its First Rows
+#' @param file A FAVOR v1 chunk file.
+#' @param cols Column names. Those the chunk lacks are ignored.
+#' @return The names in \code{cols} whose first 1000 values are read as text.
+#' @keywords internal
+#' @noRd
+.favor_csv_text_columns <- function(file, cols) {
+  header <- names(data.table::fread(file, nrows = 0L, showProgress = FALSE))
+  cols <- intersect(cols, header)
+  if (!length(cols)) return(character(0))
+  smp <- data.table::fread(file, nrows = 1000L, select = cols, integer64 = "double",
+                           data.table = FALSE, showProgress = FALSE)
+  cols[vapply(cols, function(f) .favor_csv_is_text(smp[[f]]), TRUE)]
+}
+
+
+#' Whether a Column That fread() Returned Is Text
+#'
+#' @description Text, and also a date or a time: fread() turns a column of ISO
+#'   dates or times into a date or time class, and such a column is kept as the
+#'   text of the file, not as a count of days or seconds.
+#' @keywords internal
+#' @noRd
+.favor_csv_is_text <- function(x) {
+  is.character(x) || inherits(x, c("Date", "POSIXt", "ITime")) || !(is.numeric(x) || is.logical(x))
+}
+
+
 #' Database Rows at the Given Positions of One Chromosome (CSV Backend)
 #'
 #' @description
@@ -1024,7 +1476,10 @@ annotate_favor <- function(
 #' D5); a chromosome absent from the table returns NULL.
 #'
 #' @return NULL, or list(rows = data.frame(position, ref_vcf, alt_vcf,
-#'   features..., .rsid), files, served, missing). The column .rsid is the
+#'   features..., .rsid), files, served, missing, types, reasons). \code{types}
+#'   names each served feature "text" or "number", and \code{reasons} gives
+#'   for each missing feature why the first chunk that lacks it does not give
+#'   it. The column .rsid is the
 #'   chunk's rsid (NA where the chunk has none), read for the rsID check
 #'   whether or not rsid is a requested feature.
 #' @keywords internal
@@ -1033,17 +1488,20 @@ annotate_favor <- function(
                             use_xsv = TRUE, verbose = 1) {
   sd <- split_data[as.character(split_data$Chr) == chr, , drop = FALSE]
   if (!nrow(sd)) return(NULL)
+  first_chunk <- file.path(favor_db_path, paste0("chr", sd$Chr[1], "_", min(sd$File_No), ".csv"))
   sd <- sd[sd$Start_Pos <= max(positions) & sd$End_Pos >= min(positions), , drop = FALSE]
   str_feats <- .favor_string_features()
+  text_extra <- character(0)   # the columns outside the default set that hold text, as found in the chunks
   empty <- function(cols) {
     df <- data.frame(position = integer(0), ref_vcf = character(0), alt_vcf = character(0))
-    for (f in cols) df[[f]] <- if (f %in% str_feats) character(0) else numeric(0)
+    for (f in cols) df[[f]] <- if (f %in% c(str_feats, text_extra)) character(0) else numeric(0)
     df$.rsid <- character(0)
     df
   }
   if (!nrow(sd)) {
     return(list(rows = empty(character(0)), files = character(0),
-                served = character(0), missing = character(0)))
+                served = character(0), missing = character(0),
+                types = character(0), reasons = character(0)))
   }
   files <- file.path(favor_db_path, paste0("chr", sd$Chr, "_", sd$File_No, ".csv"))
   absent <- files[!file.exists(files)]
@@ -1064,18 +1522,40 @@ annotate_favor <- function(
   }
   out <- vector("list", length(files))
   served <- NULL
+  reasons <- character(0)
   for (i in seq_along(files)) {
     header <- names(data.table::fread(files[i], nrows = 0L, showProgress = FALSE))
     if (!all(c("position", "ref_vcf", "alt_vcf") %in% header)) {
       stop("FAVOR chunk lacks position/ref_vcf/alt_vcf columns: ", files[i], call. = FALSE)
     }
-    have <- intersect(features, header)
+    # Which names this chunk gives, and why not the others (the shared resolver).
+    res <- .favor_csv_resolve_names(header, NULL, features)
+    have <- res$name[res$writable]
+    if (any(!res$writable)) {
+      known <- .favor_csv_resolve_names(header, NULL, header)
+      refused <- .favor_add_nearest(res[!res$writable, , drop = FALSE], known$name[known$writable])
+      new <- !refused$name %in% names(reasons)
+      reasons <- c(reasons, stats::setNames(refused$reason[new], refused$name[new]))
+    }
     served <- if (is.null(served)) have else intersect(served, have)
+    extra <- setdiff(have, .default_favor_features())
+    # A column outside the default set is read as text when it holds text in the first
+    # rows of this chunk or of the chromosome's first chunk. Without this, fread() would
+    # type it from the rows that are read, and the queried rows of a text column can
+    # all be empty: they then read as a logical column, which a later step would fill
+    # as a number. A column that is empty in both samples and in the rows read is a
+    # number column of missing values.
+    if (length(extra)) {
+      text_extra <- union(text_extra, .favor_csv_text_columns(files[i], extra))
+      if (i == 1L && file.exists(first_chunk) && first_chunk != files[i]) {
+        text_extra <- union(text_extra, .favor_csv_text_columns(first_chunk, extra))
+      }
+    }
     has_rs <- "rsid" %in% header   # the database rsID, for the rsID check
     cols <- unique(c("position", "ref_vcf", "alt_vcf", have, if (has_rs) "rsid"))
     cls <- list(integer = "position",
                 character = unique(c("ref_vcf", "alt_vcf", intersect(have, str_feats),
-                                     if (has_rs) "rsid")),
+                                     intersect(have, text_extra), if (has_rs) "rsid")),
                 numeric = intersect(setdiff(have, str_feats), .default_favor_features()))
     cls <- cls[lengths(cls) > 0]
     if (use_xsv) {
@@ -1093,13 +1573,24 @@ annotate_favor <- function(
                      basename(files[i]), paste(status, collapse = ","),
                      if (nzchar(err_txt)) paste0(": ", err_txt) else ""), call. = FALSE)
       }
-      rows <- data.table::fread(joined, select = cols, colClasses = cls,
+      rows <- data.table::fread(joined, select = cols, colClasses = cls, integer64 = "double",
                                 data.table = FALSE, showProgress = FALSE)
       unlink(c(joined, stderr_f))
     } else {
-      rows <- data.table::fread(files[i], select = cols, colClasses = cls,
+      rows <- data.table::fread(files[i], select = cols, colClasses = cls, integer64 = "double",
                                 data.table = FALSE, showProgress = FALSE)
+      # this route reads the whole chunk, so a column that is text anywhere in it is known
+      text_extra <- union(text_extra, extra[vapply(extra, function(f) .favor_csv_is_text(rows[[f]]), TRUE)])
       rows <- rows[rows$position %in% positions, , drop = FALSE]
+    }
+    # A column outside the default set has the type fread() gives it, with two
+    # changes. A logical one (TRUE/FALSE, or all empty) becomes a number, 1 for TRUE
+    # and 0 for FALSE. A date or a time, which fread() can recognize in the rows it
+    # reads although the sample was a number or empty, becomes its text.
+    for (f in extra) {
+      x <- rows[[f]]
+      if (is.logical(x)) rows[[f]] <- as.numeric(x)
+      else if (!is.character(x) && .favor_csv_is_text(x)) rows[[f]] <- as.character(x)
     }
     if (verbose >= 2) {
       message(sprintf("    %s: %d rows at the query positions", basename(files[i]), nrow(rows)))
@@ -1108,11 +1599,29 @@ annotate_favor <- function(
     out[[i]] <- rows
   }
   served <- as.character(served)
+  # A column outside the default set that is text in any chunk, by its sample or by the
+  # rows read, is made text in every chunk BEFORE the chunks are bound. Binding first
+  # would let the type of the first chunk decide, and a text value of a later chunk
+  # would be coerced to a number or to NA.
+  extra_served <- setdiff(served, .default_favor_features())
+  text_extra <- union(text_extra, extra_served[vapply(extra_served, function(f)
+    any(vapply(out, function(d) is.character(d[[f]]), TRUE)), TRUE)])
+  out <- lapply(out, function(d) {
+    for (f in intersect(names(d), intersect(served, text_extra))) {
+      if (!is.character(d[[f]])) d[[f]] <- as.character(d[[f]])
+    }
+    d
+  })
   rows <- data.table::rbindlist(lapply(out, function(d) d[, c("position", "ref_vcf", "alt_vcf", served, ".rsid"), drop = FALSE]),
                                 use.names = TRUE)
   rows <- as.data.frame(rows)
   if (!nrow(rows)) rows <- empty(served)
-  list(rows = rows, files = files, served = served, missing = setdiff(features, served))
+  # A column that is text in one chunk and a number in another is text.
+  for (f in intersect(served, text_extra)) if (!is.character(rows[[f]])) rows[[f]] <- as.character(rows[[f]])
+  types <- vapply(served, function(f) if (is.character(rows[[f]])) "text" else "number", "")
+  missing <- setdiff(features, served)
+  list(rows = rows, files = files, served = served, missing = missing,
+       types = types, reasons = reasons[names(reasons) %in% missing])
 }
 
 
@@ -1180,9 +1689,12 @@ annotate_favor <- function(
 #' groups. A missing file for chromosome 1-22, X or Y is fatal (decision D5);
 #' for any other chromosome it returns NULL.
 #'
-#' @return NULL, or list(rows, files, served, missing). The rows carry .rsid,
-#'   the file's dbsnp.rsid (NA where the file has no such leaf), read for the
-#'   rsID check whether or not rsid is a requested feature.
+#' @return NULL, or list(rows, files, served, missing, types, reasons).
+#'   \code{types} names each served feature "text" or "number", and
+#'   \code{reasons} gives for each missing feature why this file does not give
+#'   it. The rows carry .rsid, the file's dbsnp.rsid (NA where the file has no
+#'   such leaf), read for the rsID check whether or not rsid is a requested
+#'   feature.
 #' @keywords internal
 #' @noRd
 .favor_parquet_rows <- function(chr, positions, favor_db_path, features, verbose = 1) {
@@ -1194,30 +1706,60 @@ annotate_favor <- function(
     return(NULL)
   }
   fm <- .favor2_field_map()
-  scalar <- fm$scalar[intersect(names(fm$scalar), features)]
-  nested_fields <- fm$nested[intersect(names(fm$nested), features)]
 
   pr <- arrow::ParquetFileReader$create(f)
-  leaves <- .favor2_leaf_paths(pr$GetSchema())
-  # The key columns are mandatory. A requested feature whose leaf columns the
-  # file lacks is skipped and reported, like a feature absent from a CSV chunk.
+  lt <- .favor2_leaf_table(pr$GetSchema())
+  leaves <- lt$path
+  # The key columns are mandatory. Each has to occur once and be of its kind: a number
+  # per row for the position and text for the two alleles. With two columns of one name
+  # the reader could match on the wrong one.
   key_leaves <- c("position", "ref_vcf", "alt_vcf")
   if (!all(key_leaves %in% leaves)) {
     stop("FAVOR 2.0 file ", basename(f), " lacks the key columns: ",
          paste(setdiff(key_leaves, leaves), collapse = ", "), call. = FALSE)
   }
-  lack_scalar <- names(scalar)[!unname(scalar) %in% leaves]
-  lack_nested <- names(nested_fields)[!vapply(nested_fields, function(parts)
-    all(unlist(lapply(parts, `[[`, "leaves"), use.names = FALSE) %in% leaves), TRUE)]
-  if (length(c(lack_scalar, lack_nested)) && verbose >= 1) {
-    message(sprintf("  FAVOR 2.0 file %s lacks the columns of %s; skipped",
-                    basename(f), paste(c(lack_scalar, lack_nested), collapse = ", ")))
+  key_rows <- lt[lt$path %in% key_leaves, , drop = FALSE]
+  key_bad <- unique(c(key_rows$path[duplicated(key_rows$path)],
+                      key_rows$path[key_rows$in_list | key_rows$class != ifelse(key_rows$path == "position", "number", "text")]))
+  if (length(key_bad)) {
+    stop("FAVOR 2.0 file ", basename(f), ": the key column(s) ", paste(key_bad, collapse = ", "),
+         " occur twice or are not of their kind (a number per row for position, text for ref_vcf and alt_vcf).",
+         call. = FALSE)
   }
-  scalar <- scalar[setdiff(names(scalar), lack_scalar)]
-  nested_fields <- nested_fields[setdiff(names(nested_fields), lack_nested)]
+  # Which names this file gives, and why not the others (the shared resolver). A
+  # default name is read from its mapped source. Any other name is a leaf column
+  # of the file by its own name, read as one more scalar field.
+  res <- .favor2_resolve_names(lt, features)
+  ok <- res$name[res$writable]
+  scalar <- fm$scalar[intersect(names(fm$scalar), ok)]
+  nested_fields <- fm$nested[intersect(names(fm$nested), ok)]
+  extra <- setdiff(ok, .default_favor_features())
+  scalar <- c(scalar, stats::setNames(extra, extra))
+  # A requested default feature whose leaf columns the file lacks is skipped and
+  # reported, like a feature absent from a CSV chunk.
+  lack <- res$name[!res$writable & res$name %in% c(names(fm$scalar), names(fm$nested))]
+  if (length(lack) && verbose >= 1) {
+    message(sprintf("  FAVOR 2.0 file %s lacks the columns of %s; skipped",
+                    basename(f), paste(lack, collapse = ", ")))
+  }
+  reasons <- character(0)
+  if (any(!res$writable)) {
+    all_names <- c(.default_favor_features(), setdiff(unique(lt$path), .default_favor_features()))
+    known <- .favor2_resolve_names(lt, all_names)
+    refused <- .favor_add_nearest(res[!res$writable, , drop = FALSE], known$name[known$writable])
+    reasons <- stats::setNames(refused$reason, refused$name)
+  }
   nested <- unlist(unname(nested_fields), recursive = FALSE)
   served <- intersect(features, c(names(scalar), names(nested_fields)))
-  rs_leaf <- if ("dbsnp.rsid" %in% leaves) "dbsnp.rsid" else NULL   # for the rsID check
+  # The structural elements of a leaf's name: a column whose own name holds a dot
+  # is one element, not a struct with a field.
+  parts_of <- function(path) {
+    k <- match(path, lt$path)
+    if (is.na(k)) strsplit(path, ".", fixed = TRUE)[[1]] else lt$parts[[k]]
+  }
+  # for the rsID check: the row's rsID, when the file has one text column of that name
+  rs_k <- which(leaves == "dbsnp.rsid")
+  rs_leaf <- if (length(rs_k) == 1L && !lt$in_list[rs_k] && lt$class[rs_k] == "text") "dbsnp.rsid" else NULL
   want <- unique(c(key_leaves, unname(scalar),
                    unlist(lapply(nested, `[[`, "leaves"), use.names = FALSE), rs_leaf))
   idx <- match(want, leaves)
@@ -1239,10 +1781,12 @@ annotate_favor <- function(
     d <- as.data.frame(pr$ReadRowGroup(g, idx - 1L)$Take(keep - 1L))
     part <- data.frame(position = as.integer(d$position), ref_vcf = d$ref_vcf,
                        alt_vcf = d$alt_vcf, stringsAsFactors = FALSE)
-    for (nm in names(scalar)) part[[nm]] <- .favor2_get_path(d, scalar[[nm]])
-    for (nm in names(nested)) part[[nm]] <- .favor2_get_path(d, nested[[nm]]$path)
+    for (nm in names(scalar)) part[[nm]] <- .favor2_get_parts(d, parts_of(scalar[[nm]]))
+    # Outside the default set: integers and logicals become numbers (TRUE is 1).
+    for (nm in extra) part[[nm]] <- .favor2_plain_value(part[[nm]])
+    for (nm in names(nested)) part[[nm]] <- .favor2_get_parts(d, parts_of(nested[[nm]]$path))
     part$.rsid <- if (is.null(rs_leaf)) rep(NA_character_, length(keep)) else
-      as.character(.favor2_get_path(d, rs_leaf))
+      as.character(.favor2_get_parts(d, parts_of(rs_leaf)))
     parts[[length(parts) + 1L]] <- part
     if (verbose >= 2) {
       message(sprintf("    %s row group %d: %d rows at the query positions", basename(f), g, length(keep)))
@@ -1250,45 +1794,103 @@ annotate_favor <- function(
     rm(d)
   }
   rows <- .favor2_bind_parts(parts, c("position", "ref_vcf", "alt_vcf", names(scalar), names(nested), ".rsid"))
-  list(rows = rows, files = f, served = served, missing = setdiff(features, served))
+  # Types: the catalog's ten text fields, and a column outside the catalog by its
+  # type in the file.
+  types <- vapply(served, function(nm) {
+    if (nm %in% extra) {
+      if (lt$class[match(nm, lt$path)] == "text") "text" else "number"
+    } else if (nm %in% .favor_string_features()) "text" else "number"
+  }, "")
+  missing <- setdiff(features, served)
+  list(rows = rows, files = f, served = served, missing = missing,
+       types = types, reasons = reasons[names(reasons) %in% missing])
 }
 
 
-#' Dotted Paths of the Parquet Leaf Columns, in Leaf-Index Order
+#' The Parquet Leaf Columns, in Leaf-Index Order
 #'
-#' @description Walks an arrow schema depth first. A struct contributes its
-#'   children, a list of structs the children of its element, and anything else
-#'   one leaf. The position of a path in the result is its Parquet leaf column
-#'   index (0-based after subtracting one), which ReadRowGroup() accepts.
+#' @description Walks an arrow schema depth first, as Parquet numbers its leaf
+#'   columns. A struct contributes its children. A list of any kind (a list, a
+#'   large list, a fixed-size list, a map) contributes the leaves of its
+#'   element, however deep the element is nested, and marks them as under a
+#'   list. Anything else is one leaf. The row of a leaf is therefore its
+#'   Parquet leaf column index (0-based after subtracting one), which
+#'   ReadRowGroup() accepts, whatever precedes it in the file.
+#' @return data.frame(path, type, in_list, class, parts): the name of the leaf
+#'   (its structural elements joined by dots), its arrow type, whether it sits
+#'   under a list (it then holds several values per row), the class of the
+#'   type ("number", "logical", "text" or "other"), and the structural
+#'   elements themselves, a list column. An element can hold a dot of its own,
+#'   so the elements, not the joined name, say how a value is reached.
 #' @keywords internal
 #' @noRd
-.favor2_leaf_paths <- function(schema) {
-  walk <- function(field, prefix) {
-    t <- field$type
-    nm <- paste0(prefix, field$name)
-    if (inherits(t, "StructType")) {
-      unlist(lapply(t$fields(), walk, prefix = paste0(nm, ".")))
-    } else if (inherits(t, c("ListType", "LargeListType")) &&
-               inherits(t$value_type, "StructType")) {
-      unlist(lapply(t$value_type$fields(), walk, prefix = paste0(nm, ".")))
+.favor2_leaf_table <- function(schema) {
+  rows <- list()
+  walk <- function(type, parts, in_list) {
+    if (inherits(type, "StructType")) {
+      for (child in type$fields()) walk(child$type, c(parts, child$name), in_list)
+    } else if (inherits(type, c("ListType", "LargeListType", "FixedSizeListType"))) {
+      walk(type$value_type, parts, TRUE)
     } else {
-      nm
+      rows[[length(rows) + 1L]] <<- list(parts = parts, type = type$ToString(), in_list = in_list)
     }
   }
-  unlist(lapply(schema$fields, walk, prefix = ""))
+  for (field in schema$fields) walk(field$type, field$name, FALSE)
+  lt <- data.frame(path = vapply(rows, function(r) paste(r$parts, collapse = "."), ""),
+                   type = vapply(rows, `[[`, "", "type"),
+                   in_list = vapply(rows, `[[`, TRUE, "in_list"),
+                   stringsAsFactors = FALSE)
+  lt$class <- ifelse(grepl("^(u?int[0-9]+|halffloat|float|double|decimal)", lt$type), "number",
+              ifelse(lt$type == "bool", "logical",
+              ifelse(grepl("^(large_)?(string|utf8)$|^dictionary<values=(large_)?(string|utf8)", lt$type),
+                     "text", "other")))
+  lt$parts <- lapply(rows, `[[`, "parts")
+  lt
 }
 
 
-#' Extract a Column by Dotted Path from a Converted (Nested) data.frame
+#' Names of the Parquet Leaf Columns, in Leaf-Index Order
 #' @keywords internal
 #' @noRd
-.favor2_get_path <- function(d, path) {
+.favor2_leaf_paths <- function(schema) .favor2_leaf_table(schema)$path
+
+
+#' A Column Outside the Catalog as a Plain R Vector
+#'
+#' @description Text stays text. A number stays a number, an integer of any
+#'   width becomes a double, and a logical becomes 1 for TRUE and 0 for FALSE,
+#'   so that the aGDS node is numeric and usable as a PI feature. arrow returns
+#'   a 64-bit integer column whose values exceed 32 bits as a bit64 integer64
+#'   vector; as.numeric() converts it through bit64's method, which is
+#'   registered because arrow imports bit64. Above 2^53 the double is rounded.
+#' @keywords internal
+#' @noRd
+.favor2_plain_value <- function(x) {
+  if (is.factor(x)) x <- as.character(x)
+  if (is.character(x)) return(x)
+  as.numeric(x)
+}
+
+
+#' Extract a Column by Its Structural Elements from a Converted (Nested) data.frame
+#' @param d A data.frame converted from an arrow table (struct columns are
+#'   data.frames inside it).
+#' @param parts Character vector: the field, then the field inside it, and so on.
+#' @keywords internal
+#' @noRd
+.favor2_get_parts <- function(d, parts) {
   x <- d
-  for (p in strsplit(path, ".", fixed = TRUE)[[1]]) x <- x[[p]]
+  for (p in parts) x <- x[[p]]
   if (is.list(x) && !is.data.frame(x)) x <- unclass(as.list(x))  # arrow_list -> plain list
   if (is.factor(x)) x <- as.character(x)
   x
 }
+
+
+#' Extract a Column by a Dotted Path (No Element of Which Holds a Dot)
+#' @keywords internal
+#' @noRd
+.favor2_get_path <- function(d, path) .favor2_get_parts(d, strsplit(path, ".", fixed = TRUE)[[1]])
 
 
 #' Bind the Per-Row-Group Parts Column by Column (List Columns Included)

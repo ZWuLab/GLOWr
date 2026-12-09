@@ -22,7 +22,7 @@ keys every variant by `CHR-POS-REF-ALT` on GRCh38, where `REF` is the base the r
 carries. Sequencing data in VCF form follow that convention, so their keys name FAVOR's rows
 directly. Genotyping-chip data, the usual input of a GWAS, often do not. A PLINK file carries the
 two alleles of each probe in the probe's own order and on the strand the probe was designed for,
-so the allele labelled `REF` may be the reference base, the other allele, or the complement of
+so the allele labeled `REF` may be the reference base, the other allele, or the complement of
 either.
 
 The annotator handles this with flexible matching. For each SNV it looks the key up as given,
@@ -35,8 +35,8 @@ the input plus the annotation.
 
 The evidence that this works comes from an ALS case-control data set genotyped on an Illumina
 array, about 48,000 samples and 413,528 variants on chromosomes 1 to 22 after quality control,
-converted from PLINK to GDS. There the allele labelled `REF` is the reference base for 36% of the
-variants, the allele labelled `ALT` is for 14%, and neither is for 50%. Exact matching would
+converted from PLINK to GDS. There the allele labeled `REF` is the reference base for 36% of the
+variants, the allele labeled `ALT` is for 14%, and neither is for 50%. Exact matching would
 annotate the first group only. Flexible matching found a row for all of them, and the chip's
 rsID agreed with the FAVOR row's for 99.89% of the 265,462 matches found by a rewritten key. The
 agreement ranged from 99.83% to 99.92% across the four key forms, the exact matches included.
@@ -114,6 +114,56 @@ redistribute them. The annotator reads two layouts:
 holding both layouts, or neither, is an error, and you then name the format yourself. Both
 readers hand their rows to the same matching procedure. The two releases differ in content,
 however, so a variant can match in one and not the other, and its annotation values can differ.
+
+## Choose the annotations
+
+Without the argument `features`, `annotate_favor()` writes its default set: the 30 fields of
+the FAVOR Essential Database, of which FAVOR 2.0 carries 26. These are the fields that the
+built-in coding and non-coding masks of GLOW read, together with the 16 scores on which
+`train_PI_models()` trains the variant-importance (PI) models by default. The default is
+therefore the right choice for a standard analysis.
+
+A FAVOR database carries more columns than these. FAVOR 2.0, for example, holds the dbNSFP and
+SpliceAI scores and the gnomAD fields. You can request any column that holds one number, one
+TRUE or FALSE value or one text per variant, by the name it has in the database. `favor_fields()` lists the names of your database.
+Its column `writable` says whether `annotate_favor()` can write a name, `in_default` whether
+the name belongs to the default set, and `source` which database column the name is read from.
+
+```{r fields, eval = FALSE}
+fields <- favor_fields("/path/to/FAVOR2.0")      # replace with your database folder
+subset(fields, writable & grepl("^dbnsfp\\.", name), c(name, type))
+```
+
+In FAVOR 2.0 a name is the full name of the column inside the Parquet file, such as
+`dbnsfp.revel`. In FAVOR v1 it is a column of the chunk files. A list of your own replaces the
+default, and the entry `"default"` in it stands for the default set:
+
+```{r features, eval = FALSE}
+res <- annotate_favor(
+  variants      = "genotypes/chr22.gds",
+  favor_db_path = "/path/to/FAVOR2.0",
+  features      = c("default", "dbnsfp.revel"),   # the default fields and one more column
+  match_method  = "flexible",
+  output_agds   = "genotypes_favor/chr22.gds")
+```
+
+The table, the CSV file and the annotated GDS file then carry the column under the name you
+wrote, here the node `annotation/info/FunctionalAnnotation/dbnsfp.revel`. A number is written
+as a number, a TRUE or FALSE value as 1 or 0, and text as text.
+
+Three kinds of name are not written. The first kind is a column that holds a list per variant,
+such as the AlphaMissense predictions per transcript, which `favor_fields()` marks with that
+reason. Three default fields are rebuilt from such lists and are written all the same:
+`genehancer`, `genecode_comprehensive_info` and `genecode_comprehensive_exonic_info`. The
+second kind is a name that is not a column of the database. The third kind is a reserved name,
+one of the nine names that the annotator uses for its own columns (`position`, `ref_vcf`,
+`alt_vcf`, `VarInfo`, `match_tier`, `favor_key`, `rsid_check`, `variant_id` and `rsID`), or a
+name that begins with a dot.
+`annotate_favor()` raises a warning that names each such entry with its reason, and it still
+writes the other annotations. A default field that the database does not carry is not such an
+entry: it is skipped with a message, which is shown when `verbose` is 1 or more.
+`favor_fields()` with the argument `names` gives the same reasons before the annotation runs.
+Appendix C runs both functions on a small database.
 
 ## Inspect the results
 
@@ -387,6 +437,32 @@ arrow::write_parquet(tb, file.path(pq_dir, "chromosome_22.parquet"))
 pq <- annotate_favor(chip, pq_dir, features = feats, match_method = "flexible", verbose = 0)
 identical(pq$match_tier, req$match_tier) && identical(pq$rsid_check, req$rsid_check) &&
   identical(pq$cadd_phred, req$cadd_phred)
+```
+
+The names this small FAVOR 2.0 database offers are listed by `favor_fields()`. The chunk prints
+the names that can be written. The first rows are the default names with the column each is
+read from, and the last rows are the columns of the file by their own names.
+
+```{r fields-demo, eval = has_arrow}
+fields <- favor_fields(pq_dir)
+fields[fields$writable, c("name", "source", "type", "in_default")]
+```
+
+A column can be requested by its own name. Here `gencode.region_type` returns the values of
+the default field `genecode_comprehensive_category`, which is read from that column (`genecode`
+is the spelling of the FAVOR v1 column, which the default names keep). The second call below
+misspells the name. The name is not written, and the warning says why.
+
+```{r path-demo, eval = has_arrow}
+by_path <- annotate_favor(chip, pq_dir, features = c("cadd_phred", "gencode.region_type"),
+                          match_method = "flexible", verbose = 0)
+identical(by_path[["gencode.region_type"]], pq$genecode_comprehensive_category)
+```
+
+```{r typo-demo, eval = has_arrow, warning = TRUE}
+typo <- annotate_favor(chip, pq_dir, features = c("cadd_phred", "gencode.region_typ"),
+                       match_method = "flexible", verbose = 0)
+names(typo)
 ```
 
 ## References

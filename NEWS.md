@@ -1,3 +1,43 @@
+# GLOWr 0.3.8
+
+- **`annotate_favor()` writes any one-value column of the FAVOR database.** Up to 0.3.7 the
+  FAVOR 2.0 route wrote only the 26 fields of the default set that FAVOR 2.0 carries. A request
+  for another column was dropped with the line "not in this database", although the database
+  carried it. A name outside the default set is now taken as a column of the database and
+  written under that name. In FAVOR 2.0 the name is the full name of a column that holds one
+  number, one TRUE or FALSE value or one text per variant, for example `dbnsfp.revel`. In
+  FAVOR v1 it is a column of the chunk files, as before. A number is written as a number (a
+  double, so an integer beyond 2^53 is rounded), a TRUE or FALSE value as 1 or 0, and text as
+  text.
+- **What is not written.** A column that holds a list per variant is not written, for example
+  the AlphaMissense predictions per transcript, and neither is a date, a time or a binary
+  column. The three default fields that are rebuilt from
+  lists stay as they are: `genehancer`, `genecode_comprehensive_info` and
+  `genecode_comprehensive_exonic_info`. Nine names are reserved, because the annotator uses
+  them for its own columns: `position`, `ref_vcf`, `alt_vcf`, `VarInfo`, `match_tier`,
+  `favor_key`, `rsid_check`, `variant_id` and `rsID`. Every name that begins with a dot is
+  reserved too. In a FAVOR v1 column outside the default set, a date or a time is kept as
+  text.
+- **The entry `"default"` in `features`.** It stands for the default set, so
+  `features = c("default", "dbnsfp.revel")` adds one column to it. A name given twice is
+  written once.
+- **New `favor_fields()`.** It lists the names a database offers: the default names with the
+  columns they are read from, and every other column by its own name. Each name has its type,
+  whether `annotate_favor()` writes it (`writable`), and the reason when it does not. With
+  `names`, it returns one row per distinct name, so a request can be checked before the
+  annotation runs. For a name that is not a column of the database, the reason offers the
+  nearest names when there are any. With `chr`, it reads the file of that chromosome. The
+  listing and `annotate_favor()` resolve a name by the same rules.
+- **A name that is not written is reported with its reason.** A default name that the database
+  does not carry stays a message, as before, shown when `verbose` is 1 or more. Any other name
+  now raises a warning. The warning says whether the name is not a column of the database, a
+  list column, or a reserved name. The call still writes the other annotations.
+- **Unchanged:** a request made of default names returns the same table and writes the same
+  nodes as 0.3.7. One exception concerns a FAVOR 2.0 file that is not the release's own: a
+  default field is now written only when the column it is read from occurs once in the file
+  and holds one number, one TRUE or FALSE value or one text per variant. Up to 0.3.7 such a
+  field was read from the first of two columns of one name, or from a list or a date column.
+
 # GLOWr 0.3.7
 
 - **`train_PI_models()` reads a folder of control CSV files on Windows.** The loader counted the

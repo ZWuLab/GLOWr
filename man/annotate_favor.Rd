@@ -56,7 +56,14 @@ GeneHancer, CAGE, rDHS, rsID). The categorical fields are what the built-in
 coding masks read, so an aGDS built with the default is directly scannable
 by every built-in variant category. Fields the database does not carry are
 skipped and reported (FAVOR 2.0 lacks four older APC versions, so the
-default yields 26 fields there).}
+default yields 26 fields there). A name outside this set is taken as a
+column of the database and written under that name: on FAVOR 2.0 the
+dotted path of a column that holds one value per variant, for example
+\code{"dbnsfp.revel"}, and on FAVOR v1 a column of the chunk files.
+\code{\link{favor_fields}} lists the names a database offers. The entry
+\code{"default"} stands for the default set, so
+\code{c("default", "dbnsfp.revel")} adds one column to it. See
+"Other columns of the database" in Details.}
 
 \item{output_csv}{Character or NULL. If provided, saves annotated results
 to CSV file at this path}
@@ -181,6 +188,33 @@ double value of the float32.
 The users obtain the database from the FAVOR team; GLOWr does not
 redistribute it.
 
+\strong{Other columns of the database.} A requested name is resolved in
+this order: one of the 30 default names, read from its mapped source; then
+a column of the database by its own name. On FAVOR 2.0 a column is written
+when it holds one value per variant, that is, when it is not under a list.
+A number or a logical column is returned as a number (TRUE is 1 and FALSE
+is 0) and a text column as text, and the node of the aGDS carries the name
+as written. Every number is a double, so an integer beyond 2^53 is rounded.
+A date, a time or a binary column is not written. A column that holds a list per variant (for example the
+AlphaMissense predictions per transcript) is not written, apart from the
+three default fields that are rebuilt from lists (\code{genehancer},
+\code{genecode_comprehensive_info} and
+\code{genecode_comprehensive_exonic_info}). The key columns
+\code{position}, \code{ref_vcf} and \code{alt_vcf} and the result columns
+\code{VarInfo}, \code{match_tier}, \code{favor_key}, \code{rsid_check},
+\code{variant_id} and \code{rsID} are reserved names, and so is every name
+that begins with a dot. A default name is read only from a column that
+occurs once in the file and is of a written kind. A name that is not
+written is reported: a default name that the database does not carry by a
+message (when \code{verbose} is 1 or more), and any other name by a warning
+that gives the reason. The call still writes the other features. On FAVOR
+v1, a column outside the default set is text when it holds text in the
+first 1000 rows of the chunk or of the chromosome's first chunk, or in the
+rows that are read. A date or a time counts as text and is kept as the file
+writes it. Otherwise the column is a number. A column that is text in one
+chunk is text in all, so a number of another chunk is then returned as the
+text R writes for it.
+
 \strong{Matching (the lookup key is rewritten, never the data):}
 Each input row is classified as an SNV (REF and ALT each one of A, C, G, T),
 an indel (A/C/G/T strings, not both of length one), a position-only key
@@ -281,6 +315,7 @@ functional annotation of variants online resource for interpreting genomic
 variation. Nucleic Acids Research, 54(D1), D1405-D1414. doi:10.1093/nar/gkaf1217
 }
 \seealso{
+\code{\link{favor_fields}} for the names a database offers
 \code{\link{prepare_PI_case_data}} for case variant preparation
 \code{\link{prepare_PI_control_data}} for control variant preparation
 \code{\link{get_PI}} for PI estimation using annotated variants

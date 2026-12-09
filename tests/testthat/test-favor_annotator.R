@@ -1437,6 +1437,10 @@ test_that("a FAVOR 2.0 file lacking a requested feature's leaves skips that feat
                           features = .syn_feats(), favor_db_format = "parquet",
                           match_method = "flexible", verbose = 1)),
     "lacks the columns of linsight")
+  # A default name the database lacks is a message, never a warning.
+  expect_no_warning(suppressMessages(annotate_favor(
+    inp[1, "VarInfo", drop = FALSE], favor_db_path = db, features = .syn_feats(),
+    favor_db_format = "parquet", verbose = 1)))
   expect_false("linsight" %in% names(res))
   expect_equal(res$match_tier, inp$flexible)            # matching is unaffected
   expect_equal(res$cadd_phred[inp$VarInfo == "22-1000-C-T"], 1.25)
@@ -1467,4 +1471,552 @@ test_that("the backend is resolved from the directory or refused", {
   file.create(file.path(d, "chr1_1.csv"))
   expect_equal(GLOWr:::.favor_resolve_backend(d, "auto"), "csv")
   expect_equal(GLOWr:::.favor_resolve_backend(d, "parquet"), "parquet")
+})
+
+
+# ==============================================================================
+# Columns outside the catalog (plan 11-favor2-other-annotations, gate G1)
+# ==============================================================================
+# The synthetic databases with five more one-value columns, one of each type, and
+# (Parquet) two list columns. Values are dyadic, so float32 holds them exactly.
+.syn_extra_rows <- function() {
+  d <- .syn_rows()
+  n <- nrow(d)
+  d$revel <- c(0.5, 0.25, NA, 0.125, 0.75, 0.5, NA, 0.25, NA, 0.5, 0.75, 0.125, 0.25, 0.5, NA, 1)
+  d$flag  <- c(TRUE, FALSE, NA, TRUE, TRUE, FALSE, NA, FALSE, NA, TRUE, FALSE, TRUE, TRUE, FALSE, NA, TRUE)
+  d$count <- c(3L, 1L, NA, 4L, 0L, 2L, 7L, 5L, NA, 6L, 8L, 9L, 1L, 2L, 3L, 4L)
+  d$label <- c("benign", "", "likely", rep("", 4), "vus", rep("", 8))
+  d$big   <- c(5e9, rep(NA, n - 1L))       # beyond 32 bits: read as a 64-bit integer
+  d
+}
+
+.syn_parquet_db_extra <- function(dir) {
+  d <- .syn_extra_rows()
+  n <- nrow(d)
+  cadd <- data.frame(row = seq_len(n)); cadd$cadd <- data.frame(phred = d$cadd_phred); cadd$row <- NULL
+  tb <- arrow::arrow_table(
+    position = d$position, ref_vcf = d$ref_vcf, alt_vcf = d$alt_vcf,
+    variant_vcf = d$variant_vcf, linsight = d$linsight,
+    main    = arrow::StructArray$create(cadd),
+    gencode = arrow::StructArray$create(
+      data.frame(region_type = d$genecode_comprehensive_category, stringsAsFactors = FALSE)),
+    dbnsfp  = arrow::StructArray$create(
+      data.frame(metasvm_pred = d$metasvm_pred, revel = d$revel, flag = d$flag,
+                 stringsAsFactors = FALSE)),
+    dbsnp   = arrow::StructArray$create(data.frame(rsid = d$rsid, stringsAsFactors = FALSE)),
+    count = d$count, label = d$label, big = d$big,
+    tags  = lapply(seq_len(n), function(i) c("a", "b")),                         # a list of text
+    preds = lapply(seq_len(n), function(i) data.frame(score = c(0.5, 0.25))))   # a list of structs
+  tb <- tb$cast(arrow::schema(
+    position = arrow::int64(), ref_vcf = arrow::string(), alt_vcf = arrow::string(),
+    variant_vcf = arrow::string(), linsight = arrow::float32(),
+    main = arrow::struct(cadd = arrow::struct(phred = arrow::float32())),
+    gencode = arrow::struct(region_type = arrow::string()),
+    dbnsfp = arrow::struct(metasvm_pred = arrow::string(), revel = arrow::float32(),
+                           flag = arrow::boolean()),
+    dbsnp = arrow::struct(rsid = arrow::string()),
+    count = arrow::int32(), label = arrow::string(), big = arrow::int64(),
+    tags = arrow::list_of(arrow::string()),
+    preds = arrow::list_of(arrow::struct(score = arrow::float64()))))
+  arrow::write_parquet(tb, file.path(dir, "chromosome_22.parquet"), chunk_size = 3L)
+  dir
+}
+
+.syn_csv_db_extra <- function(dir) {
+  d <- .syn_extra_rows()
+  d$chromosome <- 22L
+  cols <- c("variant_vcf", "chromosome", "position", "ref_vcf", "alt_vcf", "cadd_phred",
+            "linsight", "genecode_comprehensive_category", "metasvm_pred", "rsid",
+            "revel", "flag", "count", "label", "big")
+  data.table::fwrite(d[d$position < 4000, cols], file.path(dir, "chr22_1.csv"))
+  data.table::fwrite(d[d$position >= 4000, cols], file.path(dir, "chr22_2.csv"))
+  data.table::fwrite(
+    data.frame(Chr = c(22L, 22L), File_No = 1:2, Start_Pos = c(1L, 3501L),
+               End_Pos = c(3500L, 1e7)),
+    file.path(dir, "FAVORdatabase_chrsplit.csv"))
+  dir
+}
+
+# Exact keys of four database rows, one uncovered key and one position-only key.
+.syn_extra_inputs <- function() {
+  data.frame(VarInfo = c("22-1000-G-A", "22-1000-G-C", "22-1000-G-T", "22-3000-C-T",
+                         "22-6000-A-C", "22-2000-NA-NA"), stringsAsFactors = FALSE)
+}
+
+test_that("favor_fields() lists the names of a FAVOR 2.0 database with type and reason", {
+  skip_if_not_installed("arrow")
+  db <- .syn_parquet_db_extra(withr::local_tempdir())
+  ff <- favor_fields(db)
+  expect_named(ff, c("name", "source", "type", "writable", "reason", "in_default"))
+  defaults <- GLOWr:::.default_favor_features()
+  expect_identical(ff$name[seq_along(defaults)], defaults)      # the default names first
+  expect_false(anyDuplicated(ff$name) > 0)
+  row <- function(nm) ff[match(nm, ff$name), ]
+  expect_identical(row("cadd_phred")$source, "main.cadd.phred")
+  expect_true(row("cadd_phred")$writable)
+  expect_true(row("linsight")$in_default)                       # a catalog name and a column
+  # The four older score versions, and a default name whose column this file lacks.
+  expect_match(row("apc_conservation")$reason, "does not carry this older score version")
+  expect_false(row("fathmm_xf")$writable)
+  expect_match(row("fathmm_xf")$reason, "lacks the columns")
+  # One-value columns by their dotted path, with their type.
+  expect_identical(ff$type[match(c("dbnsfp.revel", "dbnsfp.flag", "count", "label", "big"), ff$name)],
+                   c("number", "logical", "number", "text", "number"))
+  expect_true(all(ff$writable[match(c("dbnsfp.revel", "dbnsfp.flag", "count", "label", "big"), ff$name)]))
+  # A column under a list, and a key column.
+  for (nm in c("tags", "preds.score")) {
+    expect_identical(row(nm)$type, "list"); expect_false(row(nm)$writable)
+    expect_match(row(nm)$reason, "holds a list per variant, which is not written")
+  }
+  expect_false(row("position")$writable)
+  expect_match(row("position")$reason, "a reserved name")
+  expect_true(all(nzchar(ff$reason[!ff$writable])) && all(!nzchar(ff$reason[ff$writable])))
+  expect_error(favor_fields(file.path(db, "nowhere")), "directory not found")
+  # A request checked by name: one row per name, in the order given.
+  asked <- favor_fields(db, names = c("dbnsfp.revel", "revel", "tags", "position", "VarInfo",
+                                      "cadd_phred", "nothing_like_it", "revel"))
+  expect_identical(asked$name, c("dbnsfp.revel", "revel", "tags", "position", "VarInfo",
+                                 "cadd_phred", "nothing_like_it"))
+  expect_identical(asked$writable, c(TRUE, FALSE, FALSE, FALSE, FALSE, TRUE, FALSE))
+  expect_match(asked$reason[2], "not a column of this database; nearest: dbnsfp.revel")
+  expect_match(asked$reason[3], "holds a list per variant")
+  expect_match(asked$reason[4], "a reserved name")
+  expect_match(asked$reason[5], "a reserved name")
+  expect_identical(asked$reason[7], "not a column of this database")
+  expect_identical(asked$in_default, c(FALSE, FALSE, FALSE, FALSE, FALSE, TRUE, FALSE))
+  expect_true(is.na(asked$type[2]))
+  expect_error(favor_fields(db, names = 1:2), "character vector")
+  # The entry "default" stands for the default set, in place and each name once.
+  d <- favor_fields(db, names = c("dbnsfp.revel", "default", "cadd_phred"))
+  expect_identical(d$name, c("dbnsfp.revel", defaults))
+})
+
+test_that("the entry \"default\" in features stands for the default set", {
+  skip_if_not_installed("arrow")
+  db <- .syn_parquet_db_extra(withr::local_tempdir())
+  inp <- .syn_extra_inputs()
+  base <- suppressMessages(annotate_favor(inp, favor_db_path = db, verbose = 0))
+  plus <- expect_no_warning(suppressMessages(annotate_favor(
+    inp, favor_db_path = db, features = c("default", "dbnsfp.revel", "default"), verbose = 0)))
+  # the default columns as the default call gives them, then the added one
+  feats <- setdiff(names(base), c("VarInfo", "match_tier", "favor_key", "rsid_check"))
+  expect_named(plus, c("VarInfo", feats, "dbnsfp.revel", "match_tier", "favor_key", "rsid_check"))
+  expect_identical(plus[names(base)], base)
+})
+
+test_that("the entry \"default\" stands for the default set on a FAVOR v1 database", {
+  inp <- .syn_extra_inputs()
+  csv <- .syn_csv_db_extra(withr::local_tempdir())
+  base <- suppressMessages(annotate_favor(inp, favor_db_path = csv, use_xsv = FALSE, verbose = 0))
+  v1 <- expect_no_warning(suppressMessages(annotate_favor(
+    inp, favor_db_path = csv, features = c("default", "revel"), use_xsv = FALSE, verbose = 0)))
+  expect_true(all(c("cadd_phred", "linsight", "revel") %in% names(v1)))
+  expect_false("default" %in% names(v1))
+  expect_identical(v1[names(base)], base)
+})
+
+test_that("favor_fields() lists the columns of a FAVOR v1 database", {
+  db <- .syn_csv_db_extra(withr::local_tempdir())
+  ff <- favor_fields(db)
+  row <- function(nm) ff[match(nm, ff$name), ]
+  expect_true(row("cadd_phred")$writable)
+  expect_false(row("fathmm_xf")$writable)
+  expect_match(row("fathmm_xf")$reason, "lacks the column")
+  expect_identical(ff$type[match(c("revel", "count", "label"), ff$name)], c("number", "number", "text"))
+  expect_true(all(ff$writable[match(c("revel", "flag", "count", "label"), ff$name)]))
+  expect_false(row("position")$writable)
+})
+
+test_that("a one-value FAVOR 2.0 column is served under its dotted path, with its type", {
+  skip_if_not_installed("arrow")
+  db <- .syn_parquet_db_extra(withr::local_tempdir())
+  d <- .syn_extra_rows(); inp <- .syn_extra_inputs()
+  extras <- c("dbnsfp.revel", "dbnsfp.flag", "count", "label", "big")
+  res <- expect_no_warning(annotate_favor(inp, favor_db_path = db,
+                                          features = c(.syn_feats(), extras), verbose = 0))
+  expect_identical(res$match_tier, c("exact", "exact", "exact", "exact", "uncovered", "position_only"))
+  k <- match(res$favor_key[1:4], d$variant_vcf)
+  expect_identical(res[["dbnsfp.revel"]][1:4], d$revel[k])
+  expect_identical(res[["dbnsfp.flag"]][1:4], as.numeric(d$flag[k]))        # TRUE is 1, FALSE is 0
+  expect_identical(res$count[1:4], as.numeric(d$count[k]))
+  expect_identical(res$label[1:4], c("benign", NA, "likely", "vus"))         # "" reads as missing
+  expect_identical(res$big[1:4], c(5e9, NA, NA, NA))
+  expect_true(all(vapply(res[c("dbnsfp.revel", "dbnsfp.flag", "count", "big")], is.double, TRUE)))
+  expect_type(res$label, "character")
+  # The uncovered key carries no value.
+  expect_true(all(is.na(unlist(res[5, extras]))))
+  # The position-only key: numbers averaged over the SNV rows at position 2000
+  # (the indel row left out), text the first non-empty value.
+  snv <- d$position == 2000L & d$alt_vcf != "AT"
+  expect_equal(res[["dbnsfp.revel"]][6], mean(d$revel[snv]))
+  expect_equal(res[["dbnsfp.flag"]][6], mean(d$flag[snv]))
+  expect_equal(res$count[6], mean(d$count[snv]))
+  expect_true(is.na(res$label[6]))
+  # A text column with no matched row is still a text column (the type is the file's).
+  none <- annotate_favor(inp[5, , drop = FALSE], favor_db_path = db, features = c("label", "count"),
+                         verbose = 0)
+  expect_type(none$label, "character"); expect_type(none$count, "double")
+})
+
+test_that("a request made of catalog names is unchanged by the columns beside it", {
+  skip_if_not_installed("arrow")
+  db <- .syn_parquet_db_extra(withr::local_tempdir())
+  inp <- .syn_inputs()[, c("VarInfo", "rsID")]
+  base <- suppressWarnings(annotate_favor(inp, favor_db_path = db, features = .syn_feats(),
+                                          match_method = "flexible", verbose = 0))
+  # The same call on the database without the extra columns
+  plain <- suppressWarnings(annotate_favor(inp, favor_db_path = .syn_parquet_db(withr::local_tempdir()),
+                                           features = .syn_feats(), match_method = "flexible", verbose = 0))
+  expect_identical(base, plain)
+  # ... and the values are the fixture's own, row by row of the database
+  d <- .syn_rows()
+  k <- match(base$favor_key, d$variant_vcf)
+  hit <- base$match_tier %in% c("exact", "swapped", "flipped", "flipped_swapped")   # a withheld match keeps its key
+  expect_gt(sum(hit), 5L)
+  expect_identical(base$cadd_phred[hit], d$cadd_phred[k[hit]])
+  expect_identical(base$linsight[hit], d$linsight[k[hit]])
+  both <- suppressWarnings(annotate_favor(inp, favor_db_path = db,
+                                          features = c(.syn_feats(), "dbnsfp.revel", "label"),
+                                          match_method = "flexible", verbose = 0))
+  expect_identical(both[names(base)], base)
+  # A repeated name is written once.
+  twice <- suppressWarnings(annotate_favor(inp, favor_db_path = db,
+                                           features = c(.syn_feats(), .syn_feats()[1]),
+                                           match_method = "flexible", verbose = 0))
+  expect_identical(twice, base)
+})
+
+test_that("a name that is not written raises a warning with its reason", {
+  skip_if_not_installed("arrow")
+  db <- .syn_parquet_db_extra(withr::local_tempdir())
+  inp <- .syn_extra_inputs()
+  w <- NULL
+  res <- withCallingHandlers(
+    annotate_favor(inp, favor_db_path = db, verbose = 0,
+                   features = c("cadd_phred", "revel", "dbnsfp.revle", "tags", "preds.score",
+                                "position", "dbnsfp.revel")),
+    warning = function(e) { w <<- c(w, conditionMessage(e)); invokeRestart("muffleWarning") })
+  expect_length(w, 1L)                                   # one warning names them all
+  expect_match(w, "5 requested feature\\(s\\) not written")
+  expect_match(w, "revel \\(not a column of this database; nearest: dbnsfp.revel")
+  expect_match(w, "dbnsfp.revle \\(not a column of this database; nearest: dbnsfp.revel")
+  expect_match(w, "tags \\(holds a list per variant")
+  expect_match(w, "preds.score \\(holds a list per variant")
+  expect_match(w, "position \\(a reserved name")
+  expect_match(w, "favor_fields\\(\\) lists the names")
+  # The other features are written, and the key column of the result is intact.
+  expect_named(res, c("VarInfo", "cadd_phred", "dbnsfp.revel", "match_tier", "favor_key", "rsid_check"))
+  expect_identical(res$VarInfo, inp$VarInfo)
+  # A default name the database lacks stays a message, at verbose >= 1 only.
+  expect_message(expect_no_warning(annotate_favor(inp, favor_db_path = db, verbose = 1,
+                                                  features = c("cadd_phred", "fathmm_xf"))),
+                 "Default features that this database does not carry, skipped: fathmm_xf")
+  expect_no_warning(annotate_favor(inp, favor_db_path = db, verbose = 0,
+                                   features = c("cadd_phred", "fathmm_xf")))
+})
+
+test_that("a column outside the catalog is served from a FAVOR v1 database, with its type", {
+  db <- .syn_csv_db_extra(withr::local_tempdir())
+  d <- .syn_extra_rows(); inp <- .syn_extra_inputs()
+  res <- expect_no_warning(annotate_favor(inp, favor_db_path = db, use_xsv = FALSE, verbose = 0,
+                                          features = c(.syn_feats(), "revel", "flag", "count", "label", "big")))
+  expect_identical(res$big[1:4], c(5e9, NA, NA, NA))          # a large integer is a double, not an integer64
+  expect_type(res$big, "double")
+  k <- match(res$favor_key[1:4], d$variant_vcf)
+  expect_equal(res$revel[1:4], d$revel[k])
+  expect_equal(res$flag[1:4], as.numeric(d$flag[k]))
+  expect_equal(res$count[1:4], as.numeric(d$count[k]))
+  expect_identical(res$label[1:4], c("benign", NA, "likely", "vus"))
+  expect_type(res$flag, "double"); expect_type(res$label, "character")
+  # The same values as the Parquet copy of the database gives.
+  skip_if_not_installed("arrow")
+  pq <- annotate_favor(inp, favor_db_path = .syn_parquet_db_extra(withr::local_tempdir()), verbose = 0,
+                       features = c(.syn_feats(), "dbnsfp.revel", "dbnsfp.flag", "count", "label"))
+  expect_equal(res$revel, pq[["dbnsfp.revel"]]); expect_equal(res$flag, pq[["dbnsfp.flag"]])
+  expect_equal(res$count, pq$count); expect_identical(res$label, pq$label)
+  expect_warning(annotate_favor(inp, favor_db_path = db, use_xsv = FALSE, verbose = 0,
+                                features = c("cadd_phred", "revle")),
+                 "revle \\(not a column of this database; nearest: revel")
+})
+
+test_that("the aGDS carries a node under the dotted name, numeric and text", {
+  skip_if_not_installed("arrow")
+  skip_if_not_installed("gdsfmt")
+  db <- .syn_parquet_db_extra(withr::local_tempdir())
+  out <- file.path(withr::local_tempdir(), "extra.gds")
+  res <- annotate_favor(.syn_extra_inputs(), favor_db_path = db, output_agds = out, verbose = 0,
+                        features = c("cadd_phred", "dbnsfp.revel", "dbnsfp.flag", "label"))
+  g <- gdsfmt::openfn.gds(out, readonly = TRUE)
+  withr::defer(gdsfmt::closefn.gds(g))
+  fa <- gdsfmt::index.gdsn(g, "annotation/info/FunctionalAnnotation")
+  expect_setequal(gdsfmt::ls.gdsn(fa), c("cadd_phred", "dbnsfp.revel", "dbnsfp.flag", "label"))
+  expect_equal(gdsfmt::read.gdsn(gdsfmt::index.gdsn(fa, "dbnsfp.revel")), res[["dbnsfp.revel"]])
+  expect_equal(gdsfmt::read.gdsn(gdsfmt::index.gdsn(fa, "dbnsfp.flag")), res[["dbnsfp.flag"]])
+  lab <- gdsfmt::read.gdsn(gdsfmt::index.gdsn(fa, "label"))
+  expect_type(lab, "character")
+  expect_identical(lab, ifelse(is.na(res$label), "", res$label))
+})
+
+
+# ==============================================================================
+# Regression tests after the Codex round 2026-12-09-01-favor-other-annotations
+# ==============================================================================
+
+# A FAVOR 2.0 style file of one or two rows from arrow columns, with the three key
+# columns placed after `before` and before `after`.
+.syn_small_parquet <- function(dir, before = list(), after = list(), chr = "22", n = 1L) {
+  keys <- list(position = seq_len(n), ref_vcf = rep("A", n), alt_vcf = rep("G", n))
+  arrow::write_parquet(do.call(arrow::arrow_table, c(before, keys, after)),
+                       file.path(dir, paste0("chromosome_", chr, ".parquet")))
+  dir
+}
+
+test_that("a list of lists or a fixed-size list before a column does not shift it (OA01)", {
+  skip_if_not_installed("arrow")
+  nested <- arrow::Array$create(list(list(data.frame(a = 1L, b = 2L))),
+                                type = arrow::list_of(arrow::list_of(arrow::struct(a = arrow::int32(), b = arrow::int32()))))
+  fixed <- arrow::Array$create(list(c(1, 2)), type = arrow::fixed_size_list_of(arrow::float64(), 2L))
+  for (case in list(list(nest = nested), list(fx = fixed), list(nest = nested, fx = fixed))) {
+    db <- .syn_small_parquet(withr::local_tempdir(), before = case, after = list(after = 41, word = "w"))
+    lt <- GLOWr:::.favor2_leaf_table(arrow::ParquetFileReader$create(file.path(db, "chromosome_22.parquet"))$GetSchema())
+    # one row per physical leaf of the file
+    expect_identical(nrow(lt), arrow::ParquetFileReader$create(file.path(db, "chromosome_22.parquet"))$num_columns)
+    res <- expect_no_warning(annotate_favor(data.frame(VarInfo = "22-1-A-G"), db,
+                                            features = c("after", "word"), verbose = 0))
+    expect_identical(res$match_tier, "exact")
+    expect_identical(res$after, 41)
+    expect_identical(res$word, "w")
+    ff <- favor_fields(db)
+    expect_gt(sum(ff$type %in% "list"), 0L)
+    expect_false(any(ff$writable[ff$type %in% "list"]))
+  }
+})
+
+test_that("a text column that no row fills stays a text column (OA02)", {
+  inp <- data.frame(VarInfo = c("22-6000-A-C", "9-1-A-C"), stringsAsFactors = FALSE)   # uncovered, no database
+  csv <- .syn_csv_db_extra(withr::local_tempdir())
+  for (na in c("keep", "zero")) {
+    res <- suppressWarnings(annotate_favor(inp, csv, features = c("label", "revel"), na_handling = na,
+                                           use_xsv = FALSE, verbose = 0))
+    expect_type(res$label, "character")
+    expect_true(all(is.na(res$label)), info = na)                 # never "0" or 0
+    expect_type(res$revel, "double")
+    expect_identical(res$revel, if (na == "zero") c(0, 0) else c(NA_real_, NA_real_))
+  }
+  # only a chromosome without a database: the types come from the listing
+  only <- suppressWarnings(annotate_favor(inp[2, , drop = FALSE], csv, features = c("label", "revel"),
+                                          na_handling = "zero", use_xsv = FALSE, verbose = 0))
+  expect_identical(only$match_tier, "no_database")
+  expect_type(only$label, "character"); expect_true(is.na(only$label))
+  expect_identical(only$revel, 0)
+  # a text column whose queried rows are all empty (rows 2 and 4 to 7 of the fixture)
+  quiet <- annotate_favor(data.frame(VarInfo = c("22-1000-G-C", "22-2000-A-C")), csv,
+                          features = "label", use_xsv = FALSE, verbose = 0)
+  expect_identical(quiet$match_tier, c("exact", "exact"))
+  expect_type(quiet$label, "character"); expect_true(all(is.na(quiet$label)))
+  skip_if_not_installed("arrow")
+  pq <- .syn_parquet_db_extra(withr::local_tempdir())
+  # (a FAVOR 2.0 database has to hold chromosomes 1 to 22, X and Y, so another name is used)
+  only <- suppressWarnings(annotate_favor(data.frame(VarInfo = "MT-1-A-C"), pq, features = c("label", "count"),
+                                          na_handling = "zero", verbose = 0))
+  expect_identical(only$match_tier, "no_database")
+  expect_type(only$label, "character"); expect_true(is.na(only$label))
+  expect_identical(only$count, 0)
+})
+
+test_that("a default name keeps its mapped source, and `default` is not a column name (OA06)", {
+  skip_if_not_installed("arrow")
+  # a file with literal columns named like an older default field and like the shorthand
+  db <- .syn_small_parquet(withr::local_tempdir(),
+                           after = list(apc_conservation = 1, default = 2, linsight = 0.5))
+  ff <- favor_fields(db)
+  row <- function(nm) ff[match(nm, ff$name), ]
+  expect_false(row("apc_conservation")$writable)
+  expect_match(row("apc_conservation")$reason, "older score version")
+  expect_false(row("default")$writable)
+  expect_match(row("default")$reason, "shorthand for the default set")
+  expect_true(row("linsight")$writable)
+  res <- suppressMessages(annotate_favor(data.frame(VarInfo = "22-1-A-G"), db,
+                                         features = c("apc_conservation", "linsight"), verbose = 0))
+  expect_false("apc_conservation" %in% names(res))        # as GLOWr 0.3.7: not written
+  expect_identical(res$linsight, 0.5)
+  # the listing and the annotation agree on every name of this file
+  all_res <- suppressWarnings(suppressMessages(annotate_favor(
+    data.frame(VarInfo = "22-1-A-G"), db, features = setdiff(ff$name, "default"), verbose = 0)))
+  expect_setequal(intersect(names(all_res), ff$name), ff$name[ff$writable])
+  # FAVOR v1: a column named `default`
+  csv <- withr::local_tempdir()
+  data.table::fwrite(data.frame(position = 1L, ref_vcf = "A", alt_vcf = "G", default = 3, cadd_phred = 4),
+                     file.path(csv, "chr22_1.csv"))
+  data.table::fwrite(data.frame(Chr = 22L, File_No = 1L, Start_Pos = 1L, End_Pos = 100L),
+                     file.path(csv, "FAVORdatabase_chrsplit.csv"))
+  fc <- favor_fields(csv)
+  expect_false(fc$writable[fc$name == "default"])
+})
+
+test_that("a column whose own name holds a dot is read by that name (OA10)", {
+  skip_if_not_installed("arrow")
+  s <- data.frame(row = 1L); s$inner <- data.frame(v = 7); s$row <- NULL
+  db <- .syn_small_parquet(withr::local_tempdir(),
+                           after = list(`a.b` = 3, `t.x` = "txt", outer = arrow::StructArray$create(s)))
+  ff <- favor_fields(db, names = c("a.b", "t.x", "outer.inner.v"))
+  expect_true(all(ff$writable))
+  res <- expect_no_warning(annotate_favor(data.frame(VarInfo = "22-1-A-G"), db,
+                                          features = c("a.b", "t.x", "outer.inner.v"), verbose = 0))
+  expect_identical(res[["a.b"]], 3); expect_identical(res[["t.x"]], "txt")
+  expect_identical(res[["outer.inner.v"]], 7)
+  # a literal `p.q` beside a struct p with a field q: the name is ambiguous and not written
+  p <- data.frame(q = 1)
+  amb <- .syn_small_parquet(withr::local_tempdir(), after = list(`p.q` = 2, p = arrow::StructArray$create(p)))
+  fa <- favor_fields(amb, names = "p.q")
+  expect_false(fa$writable)
+  expect_match(fa$reason, "two columns of the database have this name")
+  expect_warning(r2 <- annotate_favor(data.frame(VarInfo = "22-1-A-G"), amb, features = "p.q", verbose = 0),
+                 "two columns of the database have this name")
+  expect_false("p.q" %in% names(r2))
+})
+
+test_that("an empty, a missing or a very short name gets a reason and breaks nothing (OA12)", {
+  csv <- .syn_csv_db_extra(withr::local_tempdir())
+  ff <- favor_fields(csv, names = c("", NA, "x", "label"))
+  expect_identical(ff$writable, c(FALSE, FALSE, FALSE, TRUE))
+  expect_identical(ff$reason[1:2], rep("an empty or missing name", 2))
+  expect_identical(ff$reason[3], "not a column of this database")   # no suggestion for one character
+  w <- NULL
+  res <- withCallingHandlers(
+    annotate_favor(.syn_extra_inputs(), csv, features = c("", "nope", "position", "label"),
+                   use_xsv = FALSE, verbose = 0),
+    warning = function(e) { w <<- c(w, conditionMessage(e)); invokeRestart("muffleWarning") })
+  expect_length(w, 1L)
+  expect_match(w, "3 requested feature\\(s\\) not written")
+  expect_match(w, "\"\" \\(an empty or missing name\\)")
+  expect_match(w, "nope \\(not a column of this database\\)")
+  expect_match(w, "position \\(a reserved name")                    # the known reason is kept
+  expect_true("label" %in% names(res))
+})
+
+test_that("favor_fields() and the warning describe the file of the chromosome (OA03)", {
+  skip_if_not_installed("arrow")
+  # chromosome 21 holds `value` as a number, chromosome 22 as a list, and only 22 has `late`
+  db <- withr::local_tempdir()
+  .syn_small_parquet(db, after = list(value = 1), chr = "21")
+  .syn_small_parquet(db, after = list(value = arrow::Array$create(list(c(1, 2)), type = arrow::list_of(arrow::float64())),
+                                      late = 5), chr = "22")
+  f21 <- favor_fields(db, names = c("value", "late"), chr = "21")
+  f22 <- favor_fields(db, names = c("value", "late"), chr = "22")
+  expect_identical(f21$writable, c(TRUE, FALSE)); expect_identical(f22$writable, c(FALSE, TRUE))
+  expect_match(f22$reason[1], "holds a list per variant")
+  expect_error(favor_fields(db, chr = "5"), "FAVOR 2.0 file not found")
+  expect_warning(r22 <- annotate_favor(data.frame(VarInfo = "22-1-A-G"), db, features = c("value", "late"), verbose = 0),
+                 "value \\(holds a list per variant, which is not written\\)")
+  expect_identical(r22$late, 5)
+  # FAVOR v1: the chunk of the chromosome
+  csv <- .syn_csv_db_extra(withr::local_tempdir())
+  expect_true(favor_fields(csv, names = "revel", chr = "22")$writable)
+  expect_error(favor_fields(csv, chr = "5"), "No FAVOR chunk file of chromosome 5")
+})
+
+test_that("the xsv route gives the columns outside the default set as the fread route does", {
+  skip_if_not(GLOWr:::.check_xsv_available(), "xsv not available")
+  csv <- .syn_csv_db_extra(withr::local_tempdir())
+  feats <- c(.syn_feats(), "revel", "flag", "count", "label", "big")
+  inp <- rbind(.syn_extra_inputs(), data.frame(VarInfo = c("22-1000-G-C", "22-2000-A-C", "22-5000-C-A")))
+  a <- expect_no_warning(annotate_favor(inp, csv, features = feats, use_xsv = TRUE, verbose = 0))
+  b <- expect_no_warning(annotate_favor(inp, csv, features = feats, use_xsv = FALSE, verbose = 0))
+  expect_identical(a, b)
+  expect_type(a$label, "character"); expect_type(a$flag, "double"); expect_type(a$big, "double")
+  # a text column whose joined rows are all empty: xsv hands fread no text value at all
+  quiet <- annotate_favor(data.frame(VarInfo = c("22-1000-G-C", "22-2000-A-C", "22-5000-C-A")), csv,
+                          features = "label", na_handling = "zero", use_xsv = TRUE, verbose = 0)
+  expect_identical(quiet$match_tier, rep("exact", 3))
+  expect_type(quiet$label, "character"); expect_true(all(is.na(quiet$label)))
+})
+
+
+# ==============================================================================
+# Regression tests after the second Codex round (2026-12-09-02)
+# ==============================================================================
+
+# A two-chunk FAVOR v1 database whose column `extra` is a date in the first chunk and a
+# number, a text and an empty value in the second.
+.syn_csv_mixed <- function(dir) {
+  data.table::fwrite(data.frame(Chr = 22L, File_No = 1:2, Start_Pos = c(1L, 2L), End_Pos = c(1L, 9L)),
+                     file.path(dir, "FAVORdatabase_chrsplit.csv"))
+  writeLines(c("position,ref_vcf,alt_vcf,extra", "1,A,G,2026-01-01"), file.path(dir, "chr22_1.csv"))
+  writeLines(c("position,ref_vcf,alt_vcf,extra", "2,A,G,3.14", "3,A,G,hello", "4,A,G,"), file.path(dir, "chr22_2.csv"))
+  dir
+}
+
+test_that("text read from a later chunk is kept, whatever the type of an earlier chunk (OB01)", {
+  db <- .syn_csv_mixed(withr::local_tempdir())
+  inp <- data.frame(VarInfo = paste0("22-", 1:4, "-A-G"), stringsAsFactors = FALSE)
+  routes <- c(FALSE, if (GLOWr:::.check_xsv_available()) TRUE)
+  for (xsv in routes) for (na in c("keep", "zero")) {
+    res <- expect_no_warning(annotate_favor(inp, db, features = "extra", na_handling = na,
+                                            use_xsv = xsv, verbose = 0))
+    expect_identical(res$match_tier, rep("exact", 4), info = paste(xsv, na))
+    expect_identical(res$extra, c("2026-01-01", "3.14", "hello", NA), info = paste(xsv, na))
+  }
+  dropped <- annotate_favor(inp, db, features = "extra", na_handling = "drop", use_xsv = FALSE, verbose = 0)
+  expect_identical(dropped$extra, c("2026-01-01", "3.14", "hello"))
+  # the later chunk alone, and a date column alone: text in both cases
+  expect_identical(annotate_favor(inp[3, , drop = FALSE], db, features = "extra", use_xsv = FALSE,
+                                  verbose = 0)$extra, "hello")
+  expect_identical(annotate_favor(inp[1, , drop = FALSE], db, features = "extra", use_xsv = FALSE,
+                                  verbose = 0)$extra, "2026-01-01")
+  expect_identical(favor_fields(db, names = "extra")$type, "text")
+})
+
+test_that("a name that begins with a dot is reserved, so no reader column can stand in for it (OB02)", {
+  # FAVOR v1: a column `.rsid` beside the rsID column
+  csv <- withr::local_tempdir()
+  writeLines(c("position,ref_vcf,alt_vcf,.rsid,rsid,cadd_phred", "1,A,G,42,rs123,4"), file.path(csv, "chr22_1.csv"))
+  data.table::fwrite(data.frame(Chr = 22L, File_No = 1L, Start_Pos = 1L, End_Pos = 100L),
+                     file.path(csv, "FAVORdatabase_chrsplit.csv"))
+  fc <- favor_fields(csv, names = c(".rsid", "cadd_phred"))
+  expect_identical(fc$writable, c(FALSE, TRUE))
+  expect_match(fc$reason[1], "a reserved name")
+  expect_warning(res <- annotate_favor(data.frame(VarInfo = "22-1-A-G"), csv, features = c(".rsid", "cadd_phred"),
+                                       use_xsv = FALSE, verbose = 0),
+                 "\\.rsid \\(a reserved name")
+  expect_false(".rsid" %in% names(res)); expect_identical(res$cadd_phred, 4)
+  skip_if_not_installed("arrow")
+  pq <- .syn_small_parquet(withr::local_tempdir(), after = list(.rsid = 42, .gi_genes = 7, plain = 1))
+  fp <- favor_fields(pq, names = c(".rsid", ".gi_genes", "plain"))
+  expect_identical(fp$writable, c(FALSE, FALSE, TRUE))
+  expect_warning(r2 <- annotate_favor(data.frame(VarInfo = "22-1-A-G"), pq,
+                                      features = c(".rsid", ".gi_genes", "plain"), verbose = 0),
+                 "2 requested feature\\(s\\) not written")
+  expect_named(r2, c("VarInfo", "plain", "match_tier", "favor_key", "rsid_check"))
+})
+
+test_that("a default field is read only from one column of a written kind (OB03)", {
+  skip_if_not_installed("arrow")
+  nested <- data.frame(row = 1L); nested$cadd <- data.frame(phred = 3); nested$row <- NULL
+  one <- data.frame(VarInfo = "22-1-A-G")
+  # the mapped source main.cadd.phred occurs twice: as a literal column and inside the struct
+  for (first in c(TRUE, FALSE)) {
+    lit <- list(`main.cadd.phred` = 99); str <- list(main = arrow::StructArray$create(nested))
+    db <- .syn_small_parquet(withr::local_tempdir(), after = if (first) c(lit, str) else c(str, lit))
+    ff <- favor_fields(db, names = c("cadd_phred", "main.cadd.phred"))
+    expect_identical(ff$writable, c(FALSE, FALSE))
+    expect_match(ff$reason[1], "two columns of the database have the name main.cadd.phred")
+    res <- suppressWarnings(suppressMessages(annotate_favor(one, db, features = c("cadd_phred", "main.cadd.phred"),
+                                                            verbose = 0)))
+    expect_false(any(c("cadd_phred", "main.cadd.phred") %in% names(res)), info = first)   # neither 99 nor 3
+  }
+  # the mapped source is a list, or a date: not written, with the reason
+  lst <- .syn_small_parquet(withr::local_tempdir(),
+                            after = list(linsight = arrow::Array$create(list(c(3, 5)), type = arrow::list_of(arrow::float64()))))
+  fl <- favor_fields(lst, names = "linsight")
+  expect_false(fl$writable); expect_match(fl$reason, "holds a list per variant")
+  dat <- .syn_small_parquet(withr::local_tempdir(), after = list(linsight = as.Date("2020-01-01")))
+  fd <- favor_fields(dat, names = "linsight")
+  expect_false(fd$writable); expect_match(fd$reason, "which is not written")
+  expect_false("linsight" %in% names(suppressMessages(annotate_favor(one, dat, features = "linsight", verbose = 0))))
+  # a key column that is not of its kind (the position as text) stops the call
+  bad <- withr::local_tempdir()
+  arrow::write_parquet(arrow::arrow_table(position = "1", ref_vcf = "A", alt_vcf = "G", plain = 1),
+                       file.path(bad, "chromosome_22.parquet"))
+  expect_error(annotate_favor(one, bad, features = "plain", verbose = 0), "occur twice or are not of their kind")
 })
