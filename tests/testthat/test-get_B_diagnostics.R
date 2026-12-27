@@ -408,3 +408,29 @@ test_that("Diagnostics work with minimal viable data", {
 # ========== Cleanup ==========
 # Remove any temporary files created during testing
 unlink(list.files(tempdir(), pattern = "^file.*\\.pdf$", full.names = TRUE))
+
+
+test_that("diagnostics follow the stored choice and rank candidates within a method", {
+  model <- train_B_model("binary", training_MAF, training_BETA,
+                         training_P = training_P, training_N = training_N,
+                         show_model_selection = FALSE, verbose = 0)
+  tab <- compare_B_models(model, plot = FALSE)
+  for (key in c("pvalue_method", "beta_method")) {
+    rows <- tab[tab$method == key, ]
+    expect_false(is.unsorted(rows$LOOCV_MSE))
+    expect_true(rows$is_best[1])
+    model$comparison$method_selected <- key
+    diag <- get_B_diagnostics(model, show_plots = FALSE, verbose = 0)
+    expect_equal(diag$residual_stats$sd, sd(residuals(model$models[[key]])))
+  }
+
+  # Older saved models carry no magnitude score.
+  model$selection_criterion <- "R2"
+  for (key in names(model$models)) {
+    model$all_models_info[[key]]$summary_table$LOOCV_MSE <- NULL
+  }
+  old <- compare_B_models(model, plot = FALSE)
+  expect_true(all(is.na(old$LOOCV_MSE)))
+  expect_false(is.unsorted(-old$R2[old$method == "beta_method"]))
+  expect_identical(model$comparison$method_selected, "beta_method")
+})

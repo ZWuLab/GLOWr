@@ -15,7 +15,8 @@ glow_test(
   include_snv_cct = TRUE,
   return_weights = FALSE,
   verbose = 1,
-  ...
+  ...,
+  omnibus_weights = "equal"
 )
 }
 \arguments{
@@ -58,6 +59,9 @@ downstream consumers can rely on a uniform shape.}
 
 \item{...}{Additional arguments passed to underlying test functions
 (e.g., \code{method}, \code{nsim} for GFisher).}
+
+\item{omnibus_weights}{Relative weights in the final CCT. See
+\code{\link{resolve_omnibus_weights}} for names, formulas and examples.}
 }
 \value{
 A \code{glow_test_result} S3 object (list) with components:
@@ -105,9 +109,9 @@ Pass \code{test_specs} to configure which test families are run and how
 they are weighted. See \code{\link{default_test_specs}} for the format.
 
 \strong{Single-Variant Handling}:
-When only one variant remains (\code{p = 1}), all variant-set tests reduce
-to the marginal single-SNV test. The marginal p-value is assigned to all
-output slots, with names derived from \code{generate_test_names()}.
+When only one variant remains (\code{p = 1}), the individual set tests
+report the marginal probability. The CCT rows apply the same upper
+limit of 0.999 as in multi-variant sets.
 }
 \examples{
 \dontrun{

@@ -560,3 +560,20 @@ test_that("Test suite completion message", {
   message("================================\n")
   expect_true(TRUE)
 })
+
+test_that("Burden distinguishes a zero sum from an unresolved variance", {
+  z <- c(2, 1)
+  for (scale in c(1e-12, 1, 1e12)) {
+    w <- scale * c(1, -1)
+    expect_equal(burden_test(z, diag(2), w, is.posi.wts = FALSE)$p,
+                 2 * pnorm(-1 / sqrt(2)), tolerance = 1e-12)
+    for (r in c(1, 1 - 1e-12, 1 + 1e-12)) {
+      M <- matrix(c(1, r, r, 1), 2)
+      expect_error(burden_test(c(.4, .4), M, w, is.posi.wts = FALSE),
+                   "unresolved null variance")
+    }
+  }
+  expect_error(burden_test(z, matrix(c(1, -1, -1, 1), 2)), "unresolved")
+  expect_equal(burden_test(z, diag(2), rep(0, 2))$p, 1)
+  expect_equal(burden_test(z, matrix(1, 2, 2), c(1, -1), FALSE, FALSE)$S, .5)
+})

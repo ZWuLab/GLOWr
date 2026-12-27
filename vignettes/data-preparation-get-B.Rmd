@@ -13,63 +13,74 @@ vignette: >
 knitr::opts_chunk$set(
   collapse = TRUE,
   comment = "#>",
-  eval = FALSE  # Set to TRUE when package data is available
+  eval = FALSE  # File templates use paths supplied by the reader
 )
 ```
 
 ## Introduction
 
-The `prepare_B_training_data()` function provides a comprehensive pipeline for preparing GWAS summary statistics for use in B parameter estimation via `get_B()`. This vignette demonstrates how to load, standardize, filter, and validate GWAS data from various sources and formats.
+Which variants in a table of published associations can inform a prediction
+of effect magnitude? A p-value needs the corresponding sample size and
+minor allele frequency (MAF). A direct coefficient needs a known scale
+that agrees with the target analysis. A missing coefficient need not cost
+the p-value analysis a row.
 
-### What This Function Does
-
-The data preparation pipeline handles:
-
-- **Multiple file formats**: Excel (.xlsx, .xls), CSV, TSV, and R data frames
-- **Smart column detection**: Automatically recognizes 100+ variations of standard column names
-- **Intelligent data conversions**: Extracts numeric values from text, converts OR to BETA, handles -log10(P)
-- **Trait type detection**: Sophisticated per-row detection for mixed-trait datasets
-- **Flexible filtering**: Filter by study name, PMID, chromosome, or any custom field
-- **Quality control**: Sample size thresholds, P-value filters, MAF ranges, duplicate removal
-- **Complete validation**: Ensures data meets requirements for B estimation
-
-### Key Features
-
-- **Fully automated**: Minimal user input required for standard GWAS formats
-- **Highly customizable**: Override any default behavior with explicit parameters
-- **Transparent processing**: Complete metadata tracking of all transformations
-- **Publication-ready**: Produces standardized, validated datasets
-
----
+`prepare_B_training_data()` maps columns, converts fields, filters rows
+and checks the resulting table. Its `data` component holds the variants
+and `metadata` records the processing steps. The file examples below
+are templates. Replace their paths and field names with those in the
+source study. The worked examples use data included in GLOWr.
 
 ## Quick Start
 
 ### Basic Usage
 
-Load GWAS data with minimal parameters:
+The example starts from the ALS summary statistics supplied with GLOWr.
+To illustrate a common input format it renames two columns and reports
+odds ratios in place of log odds ratios. The association p-value, sample
+size and allele frequency remain together on each row.
 
-```{r quickstart-basic}
+```{r input, eval=TRUE}
 library(GLOWr)
-
-# Load data from Excel file
-gwas_data <- prepare_B_training_data(
-  data = "my_gwas_results.xlsx",
-  trait_type = "binary",
-  verbose = 2
-)
-
-# View the results
-print(gwas_data)
+als <- ALS_snvs_B_training
+raw <- with(als, data.frame(
+  SNP = rsID, CHR, POS, freq_reported = MAF, PVAL = P,
+  study_size = N, OR = exp(BETA), STUDY
+))
+head(raw, 3)
 ```
 
-The function returns an S3 object with two components:
+`prepare_B_training_data()` accepts a data frame or the path of an
+Excel, CSV or tab-separated file. The examples use a data frame so the
+input can be inspected before any filtering. Common names such as
+`SNP` and `PVAL` are recognized automatically. For other fields,
+`column_mapping` pairs each standard name with its input column.
 
-- `data`: Cleaned, standardized data frame ready for `get_B()`
-- `metadata`: Complete record of processing steps and conversions applied
+```{r prepare, eval=TRUE}
+mapping <- list(MAF = "freq_reported", N = "study_size")
+prepared <- prepare_B_training_data(
+  data = raw, trait_type = "binary", column_mapping = mapping,
+  verbose = 0
+)
+dat <- prepared$data
+prepared$metadata$column_mappings
+head(dat[c("rsID", "MAF", "P", "N", "BETA")], 3)
+```
+
+With `trait_type = "binary"` the loader takes the logarithm of the odds
+ratio when `BETA` is absent or entirely missing and `convert_or_to_beta`
+is enabled. In this example the recovered values can be checked against
+the original coefficients by variant identifier.
+
+```{r units, eval=TRUE}
+index <- match(dat$rsID, als$rsID)
+stopifnot(!anyNA(index), isTRUE(all.equal(dat$BETA, als$BETA[index])))
+table(dat$TRAIT_TYPE, useNA = "ifany")
+```
 
 ### Supported Data Formats
 
-```{r formats}
+```{r formats, eval=FALSE}
 # Excel files (.xlsx, .xls)
 data_excel <- prepare_B_training_data(
   data = "gwas_summary.xlsx",
@@ -102,7 +113,7 @@ data_df <- prepare_B_training_data(
 
 ### Automatic Column Detection
 
-The function automatically recognizes over 100 variations of standard column names:
+Common column names are recognized automatically.
 
 | Standard Name | Common Variations |
 |---------------|-------------------|
@@ -111,6 +122,7 @@ The function automatically recognizes over 100 variations of standard column nam
 | `POS` | POS, POSITION, BP, CHR_POS, BASE_PAIR_LOCATION |
 | `MAF` | MAF, RAF, FREQ, EAF, AF, RISK.ALLELE.FREQUENCY |
 | `P` | P, PVALUE, P_VALUE, P.VALUE, P-VALUE, PVAL |
+| `P_mlog10` | PVALUE_MLOG, PVALUE_MLOG10, MLOG10P, NEG_LOG10_P |
 | `N` | N, SAMPLE_SIZE, SAMPLE.SIZE, N_TOTAL, NEFF |
 | `BETA` | BETA, EFFECT, EFFECT_SIZE, B, BETA_NUMERIC |
 | `OR` | OR, ODDS_RATIO, ODDSRATIO |
@@ -119,7 +131,7 @@ The function automatically recognizes over 100 variations of standard column nam
 
 Override automatic detection when your column names are non-standard:
 
-```{r column-mapping}
+```{r column-mapping, eval=FALSE}
 # Specify custom mappings
 data <- prepare_B_training_data(
   data = "my_gwas.xlsx",
@@ -144,22 +156,11 @@ data <- prepare_B_training_data(
 
 ### How the trait_type Parameter Works
 
-The function provides sophisticated per-row trait type detection:
-
-- **`trait_type = NULL`** (default): Auto-detect each row based on evidence signals
-- **`trait_type = "binary"` or `"continuous"`**:
-  - Serves as default for rows with insufficient evidence ("unknown")
-  - **High-confidence signals override this default** (e.g., if OR column is present,
-    the variant is classified as binary regardless of your trait_type setting)
-- **Result**: A TRAIT_TYPE column is added to output with per-variant classifications
-
-**Important**: High-confidence detection signals (like presence of OR values or
-Case/Control sizes) take precedence over user-specified trait_type. The user
-setting only applies when evidence is weak or absent.
-
-### Overview
-
-The function includes sophisticated **per-row trait type detection** that can handle mixed-trait datasets (e.g., GWAS Catalog data containing both binary and continuous traits). Each variant is classified individually based on available evidence.
+With `trait_type = NULL`, the loader infers a trait type for each row
+and records it in `TRAIT_TYPE`. This is useful for mixed-trait datasets.
+An explicit `trait_type = "binary"` or `trait_type = "continuous"`
+sets that type for **every** row. Check that all rows refer to the
+intended phenotype before using direct coefficients.
 
 ### Detection Signals
 
@@ -185,7 +186,7 @@ The function uses multiple evidence sources in order of decreasing confidence:
    - Keywords: bone mineral density, BMD, BMI, height, weight, LDL, HDL, cholesterol, triglyceride, glucose, blood pressure, waist, hip ratio, lung function, etc.
 
 2. **BETA present with no binary indicators**
-   - Lower confidence; only used when OR column absent or ambiguous
+   - This weaker indicator applies when the OR column is absent or ambiguous, or its value is missing.
 
 ### Conservative Approach
 
@@ -197,7 +198,7 @@ The function uses multiple evidence sources in order of decreasing confidence:
 
 #### Auto-detect mixed GWAS Catalog data
 
-```{r trait-type-auto}
+```{r trait-type-auto, eval=FALSE}
 # Let function detect trait type per row
 result <- prepare_B_training_data(
   data = "gwas_catalog.csv",
@@ -207,34 +208,31 @@ result <- prepare_B_training_data(
 
 # Check distribution of detected trait types
 table(result$data$TRAIT_TYPE)
-#   binary continuous unknown
-#       45         30       0
 ```
 
-#### Override with default for unknown cases
+#### Specify one type for every row
 
-```{r trait-type-override}
-# Provide default for uncertain cases
+```{r trait-type-override, eval=FALSE}
+# Use only for a single binary trait
 result <- prepare_B_training_data(
   data = "my_data.csv",
-  trait_type = "binary",  # Used as default for "unknown" cases only
+  trait_type = "binary",
   verbose = 2
 )
 
-# High-confidence continuous traits still detected despite default
+table(result$data$TRAIT_TYPE)
 ```
 
-#### ALS data (automatically detects binary)
+#### Check inferred trait types for ALS
 
-```{r trait-type-als}
+```{r trait-type-als, eval=FALSE}
 als_result <- prepare_B_training_data(
   data = "ALS-known-SNPs.xlsx",
   trait_type = NULL,
   verbose = 2
 )
 
-# Result: All variants correctly detected as binary
-# Signals used: Case Size + Control Size, trait name "sclerosis", OR values
+table(als_result$data$TRAIT_TYPE)
 ```
 
 ### Important Notes on Detection
@@ -266,7 +264,7 @@ als_result <- prepare_B_training_data(
 
 The function applies the following quality control filters by default:
 
-```{r qc-defaults}
+```{r qc-defaults, eval=FALSE}
 # Default QC filters
 default_qc <- list(
   min_sample_size = 500,       # Minimum N
@@ -283,7 +281,7 @@ default_qc <- list(
 
 #### Stricter QC
 
-```{r qc-strict}
+```{r qc-strict, eval=FALSE}
 # More stringent filtering
 data <- prepare_B_training_data(
   data = "gwas_data.xlsx",
@@ -302,7 +300,7 @@ data <- prepare_B_training_data(
 
 #### More Lenient QC
 
-```{r qc-lenient}
+```{r qc-lenient, eval=FALSE}
 # Minimal filtering
 data <- prepare_B_training_data(
   data = "gwas_data.xlsx",
@@ -323,7 +321,7 @@ data <- prepare_B_training_data(
 
 The `remove_na_cols` parameter specifies which columns must have non-NA values:
 
-```{r qc-na}
+```{r qc-na, eval=FALSE}
 # Example: Require both BETA and P to be non-NA
 data <- prepare_B_training_data(
   data = "gwas_data.xlsx",
@@ -340,7 +338,7 @@ data <- prepare_B_training_data(
 
 Duplicates are removed by **both rsID and genomic position (CHR:POS)**:
 
-```{r qc-duplicates}
+```{r qc-duplicates, eval=FALSE}
 # Duplicates removed, keeping highest N
 data <- prepare_B_training_data(
   data = "gwas_with_duplicates.xlsx",
@@ -375,7 +373,7 @@ The flexible filtering system allows you to filter on **any column** in your dat
 
 Keep only rows matching specified values:
 
-```{r filter-include-studies}
+```{r filter-include-studies, eval=FALSE}
 # Include only specific studies
 bmd_data <- prepare_B_training_data(
   data = "bmd_gwas.xlsx",
@@ -387,7 +385,7 @@ bmd_data <- prepare_B_training_data(
 )
 ```
 
-```{r filter-include-chr}
+```{r filter-include-chr, eval=FALSE}
 # Include only autosomes
 data <- prepare_B_training_data(
   data = "gwas_data.csv",
@@ -403,7 +401,7 @@ data <- prepare_B_training_data(
 
 Remove rows matching specified values:
 
-```{r filter-exclude-pmid}
+```{r filter-exclude-pmid, eval=FALSE}
 # Exclude specific publications (to avoid overlapping samples)
 data <- prepare_B_training_data(
   data = "my_gwas.csv",
@@ -415,7 +413,7 @@ data <- prepare_B_training_data(
 )
 ```
 
-```{r filter-exclude-trait}
+```{r filter-exclude-trait, eval=FALSE}
 # Exclude specific trait annotations
 als_data <- prepare_B_training_data(
   data = "ALS-known-SNPs.xlsx",
@@ -434,7 +432,7 @@ als_data <- prepare_B_training_data(
 
 ### Pattern Matching vs. Exact Matching
 
-```{r filter-pattern}
+```{r filter-pattern, eval=FALSE}
 # Pattern matching (default)
 data <- prepare_B_training_data(
   data = "gwas_catalog.csv",
@@ -462,7 +460,7 @@ data <- prepare_B_training_data(
 
 Combine inclusion and exclusion filters:
 
-```{r filter-combined}
+```{r filter-combined, eval=FALSE}
 # Complex filtering scenario
 data <- prepare_B_training_data(
   data = "gwas_catalog.csv",
@@ -492,14 +490,14 @@ The function performs intelligent data conversions automatically to handle real-
 
 1. Extract sample sizes from text descriptions
 2. Extract P-values from text (scientific notation)
-3. Convert -log10(P) to P-values
+3. Preserve -log10(P) values as `P_mlog10`
 4. Convert OR to log(OR) for binary traits
 5. Harmonize MAF values (MAF > 0.5 becomes 1 - MAF)
 6. Convert CHR to numeric (X→23, Y→24, MT→25, then filter to autosomes only)
 
 ### Sample Size Extraction from Text
 
-```{r conversion-sample-size}
+```{r conversion-sample-size, eval=FALSE}
 # Handles text-based sample sizes
 data <- prepare_B_training_data(
   data = "gwas_with_text.xlsx",
@@ -516,7 +514,7 @@ data <- prepare_B_training_data(
 
 ### P-value Extraction from Text
 
-```{r conversion-pvalue}
+```{r conversion-pvalue, eval=FALSE}
 # Handles various P-value formats
 data <- prepare_B_training_data(
   data = "gwas_with_special_chars.xlsx",
@@ -531,23 +529,39 @@ data <- prepare_B_training_data(
 # "< 0.001" -> 0.001 (conservative)
 ```
 
-### -log10(P) to P-value Conversion
+### Preserving negative log p-values
 
-```{r conversion-mlog-p}
-# Automatically detects and converts PVALUE_MLOG column
-data <- prepare_B_training_data(
-  data = "gwas_with_mlog_p.xlsx",
-  trait_type = "continuous",
-  verbose = 2
+The loader preserves `PVALUE_MLOG` as `P_mlog10` to avoid rounding very
+small p-values to zero. Its final validation still requires `MAF`, `P`
+and `N`. If only negative log p-values are available alongside MAF and
+sample size, pass the vectors directly to `train_B_model()`. Supply
+only one p-value representation.
+
+For example, `r sum(is.na(BMD_snvs_B_training$BETA))` rows in the bone
+mineral density (BMD) data lack coefficients. This fit uses MAF,
+log p-values and sample sizes, so it does not require a complete
+coefficient column.
+
+```{r continuous, eval=TRUE}
+bmd <- BMD_snvs_B_training
+q <- c(0.01, 0.05, 0.1, 0.25)
+model <- train_B_model(
+  training_trait = "continuous", training_MAF = bmd$MAF,
+  training_P_mlog10 = bmd$P_mlog10, training_N = bmd$N,
+  method = "pvalue", show_model_selection = FALSE, verbose = 0
 )
-
-# Conversion: P = 10^(-PVALUE_MLOG)
-# PVALUE_MLOG = 8 -> P = 1e-8
+model$training_summary$n_used
+predict_B(model, q, target_trait = "continuous", target_sd = 1)
 ```
+
+These predictions assume a standardized target phenotype. For a target
+in its original units, replace 1 with the sample SD of the target
+phenotype. `target_sd` takes one positive number. A vector of coefficient
+standard errors cannot supply that information.
 
 ### OR to BETA Conversion
 
-```{r conversion-or}
+```{r conversion-or, eval=FALSE}
 # Automatically converts OR to log(OR) for binary traits
 data <- prepare_B_training_data(
   data = "case_control_study.xlsx",
@@ -562,7 +576,7 @@ data <- prepare_B_training_data(
 
 ### MAF Harmonization
 
-```{r conversion-maf}
+```{r conversion-maf, eval=FALSE}
 # MAF values > 0.5 automatically converted to 1 - MAF
 data <- prepare_B_training_data(
   data = "gwas_data.xlsx",
@@ -592,9 +606,9 @@ The function automatically handles various chromosome encodings:
 4. **Removes all non-autosomal variants (keeps only CHR 1-22)**
 5. **Final dataset contains ONLY autosomes (chromosomes 1-22)**
 
-This filtering is automatic and cannot be disabled.
+The default is `filter_autosomes = TRUE`. Set it to `FALSE` to skip this step.
 
-```{r conversion-chr}
+```{r conversion-chr, eval=FALSE}
 # Example: Chromosome encoding is handled automatically
 data <- prepare_B_training_data(
   data = "gwas_with_chr_names.xlsx",
@@ -610,7 +624,7 @@ data <- prepare_B_training_data(
 
 ### Disabling Conversions
 
-```{r conversion-disable}
+```{r conversion-disable, eval=FALSE}
 # Disable automatic conversions if needed
 data <- prepare_B_training_data(
   data = "gwas_data.xlsx",
@@ -631,7 +645,9 @@ data <- prepare_B_training_data(
 Replace file paths with your own GWAS data files. The code structure and
 parameters shown are realistic and can be adapted to your data.
 
-Complete workflow for ALS data with BETA-based B estimation:
+The direct beta example requires a coefficient for every retained row.
+The training and target coefficients are both log odds ratios. Remove
+rows from the entire table to keep all columns aligned.
 
 ```{r example-als, eval=FALSE}
 library(GLOWr)
@@ -655,38 +671,25 @@ als_data <- prepare_B_training_data(
     min_sample_size = 500,
     remove_duplicates = TRUE,
     remove_na = TRUE,
-    remove_na_cols = c("MAF", "P", "N", "BETA")  # BETA required for ALS
+    remove_na_cols = c("MAF", "P", "N", "BETA")  # Direct beta example
   ),
   verbose = 2
 )
 
 # Check the results
 print(als_data)
-# GLOW Training Data for B Estimation
-# ====================================
-# Metadata:
-#   Trait type:        binary
-#   Data format:       excel
-#   Variants:         143 (209 removed during QC)
-#   Date prepared:     <the date of the run>
-
-# View data
 head(als_data$data[, 1:8])
-#                      rsID CHR       POS MAF     P    N  BETA TRAIT_TYPE
-# 1              rs2364403   1 155957961 0.2 1e-06 4243    NA     binary
-# 2  rs3177980 (rs1131498)   1 169707345 0.3 4e-06 4079 0.509     binary
-# 3              rs1541160   1 170026661 0.3 2e-08 4079 0.580     binary
 
 # Use for B estimation with BETA method
 B_estimates <- get_B(
   training_trait = "binary",
   training_MAF = als_data$data$MAF,
-  training_BETA = als_data$data$BETA[!is.na(als_data$data$BETA)],
+  training_BETA = als_data$data$BETA,
+  method = "beta",
   training_P = als_data$data$P,
   training_N = als_data$data$N,
   target_trait = "binary",
-  target_MAF = seq(0.01, 0.4, by = 0.05),
-  target_case_prop = 0.258
+  target_MAF = seq(0.01, 0.4, by = 0.05)
 )
 ```
 
@@ -696,7 +699,11 @@ B_estimates <- get_B(
 approach shown (inclusion by study keywords) works with any dataset containing
 a study identifier column.
 
-Complete workflow for BMD data with P-value-based B estimation:
+This example assumes a standardized continuous target. For original
+units use `target_sd = sd(target_y)`, where `target_y` contains the
+analyzed phenotype values. The deprecated name `target_SE` accepts a
+scalar phenotype SD with a warning. Coefficient standard errors are
+unsuitable for this conversion.
 
 ```{r example-bmd, eval=FALSE}
 library(GLOWr)
@@ -720,21 +727,7 @@ bmd_data <- prepare_B_training_data(
 
 # Check the results
 print(bmd_data)
-# GLOW Training Data for B Estimation
-# ====================================
-# Metadata:
-#   Trait type:        continuous
-#   Data format:       excel
-#   Variants:         599 (2071 removed during QC)
-#   Date prepared:     <the date of the run>
-
-# Check metadata for conversions applied
 bmd_data$metadata$conversions_applied
-# $text_to_N
-# [1] TRUE
-#
-# $OR_to_BETA
-# [1] FALSE
 
 # Use for B estimation with P-value method (no BETA needed)
 B_estimates <- get_B(
@@ -744,11 +737,19 @@ B_estimates <- get_B(
   training_N = bmd_data$data$N,
   target_trait = "continuous",
   target_MAF = seq(0.01, 0.4, by = 0.05),
-  target_SE = 0.15
+  target_sd = 1,
+  method = "pvalue"
 )
 ```
 
 ### Example 3: Custom Workflow with Manual Filtering
+
+The default `method = "auto"` and `method = "both"` keep both fits
+when possible. Usable p-values and sample sizes give the primary curve.
+Direct beta supplies the prediction if it is the only usable method.
+The p-value method requires the case fraction in the target sample
+for binary outcomes, even when the training trait is also binary.
+The example assumes equal numbers of cases and controls.
 
 Multi-step workflow with custom filtering and inspection:
 
@@ -783,7 +784,7 @@ gwas_data_clean <- prepare_B_training_data(
     min_maf = 0.01,            # Common variants
     remove_duplicates = TRUE
   ),
-  exclude_studies = c("Pilot Study"),
+  filter_exclude = list(STUDY = "Pilot Study"),
   verbose = 2
 )
 
@@ -814,13 +815,14 @@ B_estimates <- get_B(
 
 ## Two Approaches to Data Preparation
 
-The GLOWr package provides **two valid approaches** for preparing GWAS data for B estimation. Both approaches produce identical results but serve different use cases.
+The same source data can be prepared with the loader or with study-specific code. Compare the retained identifiers and values before treating two procedures as equivalent.
 
 ### Approach 1: Universal Function (Recommended for Most Users)
 
-The `prepare_B_training_data()` function provides a **general-purpose, parameter-driven approach** that works with any GWAS dataset format. This is the recommended approach for most users.
+The loader handles the formats listed in the quick start.
 
 **Advantages:**
+
 - One function handles all datasets
 - Highly flexible parameter system
 - Easy to adapt to new data formats
@@ -870,6 +872,7 @@ als_data <- als_result$data
 For users who need **maximum control** or have **complex dataset-specific logic**, the package also demonstrates how to write custom processing functions.
 
 **Advantages:**
+
 - Complete manual control over every step
 - Can implement complex custom logic
 - Good for learning the data preparation process
@@ -877,57 +880,42 @@ For users who need **maximum control** or have **complex dataset-specific logic*
 
 **Example:**
 
-The package includes example custom functions in `inst/extdata/get_B_example_data.R`:
-- `prepare_als_example_data()` - Custom ALS processing
-- `prepare_bmd_example_data()` - Custom BMD processing
+For the clean ALS input from the quick start, the following code makes
+the column mapping and conversion explicit. This example assumes one
+record per variant and a valid odds ratio in each row.
 
-```{r approach-custom, eval=FALSE}
-library(GLOWr)
-
-# Process ALS data using custom function
-als_result <- prepare_als_example_data()
-
-# Access cleaned data
-als_data <- als_result$data
+```{r approach-custom, eval=TRUE}
+custom <- with(raw, data.frame(
+  rsID = SNP, MAF = pmin(freq_reported, 1 - freq_reported),
+  P = PVAL, N = study_size, BETA = log(OR)
+))
 ```
-
-**Note**: These custom functions do **NOT** use `prepare_B_training_data()` internally. They demonstrate independent implementations with dataset-specific logic.
 
 ### Comparison
 
-| Aspect | Custom Processing | Universal Function |
-|--------|-------------------|-------------------|
-| **Functions** | `prepare_als_example_data()`<br>`prepare_bmd_example_data()` | `prepare_B_training_data()` |
-| **Flexibility** | Dataset-specific | General-purpose |
-| **Control** | Full manual control | Parameter-driven |
-| **Code Complexity** | More code, explicit steps | Concise, parameterized |
-| **Adaptability** | Requires rewriting for new data | Easy to adapt with new parameters |
-| **Use Case** | Complex custom logic | Standard GWAS processing |
-| **Output** | Identical processed data | Identical processed data |
+Check the two results on the same variant order. A study with repeated
+identifiers also needs a rule for selecting a record before this comparison.
 
-### Demonstration: Both Approaches Produce Equivalent Results 
-
-The package includes example scripts demonstrating both approaches:
-
-```{r comparison-demo, eval=FALSE}
-# View the custom approach script
-file.show(system.file("extdata", "prepare_example_data.R", package = "GLOWr"))
-
-# View the universal approach script (recommended)
-file.show(system.file("extdata", "prepare_example_data_universal.R", package = "GLOWr"))
+```{r comparison-demo, eval=TRUE}
+stopifnot(!anyDuplicated(custom$rsID), !anyDuplicated(dat$rsID))
+stopifnot(setequal(custom$rsID, dat$rsID))
+ordered <- custom[match(dat$rsID, custom$rsID), ]
+vapply(names(ordered), function(field) {
+  isTRUE(all.equal(ordered[[field]], dat[[field]]))
+}, logical(1))
 ```
-
-Both scripts process the same raw data files and produce identical outputs with the same SNVs, QC filters, and final datasets.
 
 ### Which Approach Should You Use?
 
 **Use the Universal Function (`prepare_B_training_data()`) when:**
+
 - Processing standard GWAS data formats
 - You want a simple, well-tested approach
 - Your filtering needs can be met with parameters
 - You're new to the package
 
 **Write Custom Functions when:**
+
 - You need complex, dataset-specific processing logic
 - The universal function can't meet your specific requirements
 - You want to learn the detailed data preparation process
@@ -945,7 +933,7 @@ Both scripts process the same raw data files and produce identical outputs with 
 
 **Solution**:
 
-```{r trouble-column}
+```{r trouble-column, eval=FALSE}
 # Option 1: Check what columns you actually have
 df <- readxl::read_excel("your_file.xlsx")
 names(df)
@@ -968,7 +956,7 @@ data <- prepare_B_training_data(
 
 **Solution**:
 
-```{r trouble-qc}
+```{r trouble-qc, eval=FALSE}
 # Start with minimal QC to see what you have
 data <- prepare_B_training_data(
   data = "your_file.xlsx",
@@ -995,7 +983,7 @@ summary(data$data)
 
 **Solution**:
 
-```{r trouble-sample-size}
+```{r trouble-sample-size, eval=FALSE}
 # Ensure text extraction is enabled (it is by default)
 data <- prepare_B_training_data(
   data = "your_file.xlsx",
@@ -1008,8 +996,9 @@ data <- prepare_B_training_data(
 df <- readxl::read_excel("your_file.xlsx")
 head(df$`Sample size`, 20)  # Check format
 
-# You may need to extract manually first
-df$N <- extract_sample_size_from_text(df$`Sample size`)
+# If the column contains only counts with thousands separators
+df$N <- as.numeric(gsub(",", "", df$`Sample size`, fixed = TRUE))
+stopifnot(all(is.finite(df$N)), all(df$N > 0))
 
 # Then use the modified data frame
 data <- prepare_B_training_data(
@@ -1020,11 +1009,13 @@ data <- prepare_B_training_data(
 
 ### Problem 4: "P-value validation failed"
 
-**Cause**: Invalid P-values in data (P <= 0 or P > 1).
+Check for p-values outside the interval from zero to one. A reported
+zero may reflect underflow. Use the original negative log p-value
+when available.
 
 **Solution**:
 
-```{r trouble-pvalue}
+```{r trouble-pvalue, eval=FALSE}
 # The function automatically removes invalid P-values
 data <- prepare_B_training_data(
   data = "your_file.xlsx",
@@ -1034,7 +1025,7 @@ data <- prepare_B_training_data(
 
 # If you want to inspect first
 df <- readxl::read_excel("your_file.xlsx")
-table(df$P <= 0 | df$P > 1, useNA = "always")
+table(df$P < 0 | df$P > 1, useNA = "always")
 ```
 
 ### Problem 5: Multiple columns with similar names
@@ -1043,7 +1034,7 @@ table(df$P <= 0 | df$P > 1, useNA = "always")
 
 **Solution**:
 
-```{r trouble-multiple}
+```{r trouble-multiple, eval=FALSE}
 # Specify which one to use
 data <- prepare_B_training_data(
   data = "your_file.xlsx",
@@ -1061,7 +1052,7 @@ data <- prepare_B_training_data(
 
 **Solution**:
 
-```{r trouble-trait-type}
+```{r trouble-trait-type, eval=FALSE}
 # Option 1: Explicitly specify trait type
 data <- prepare_B_training_data(
   data = "your_file.xlsx",
@@ -1091,7 +1082,7 @@ result$data$TRAIT_TYPE[result$data$TRAIT_TYPE == "unknown"] <- "binary"
 
 See detailed messages about processing steps:
 
-```{r tip-verbose}
+```{r tip-verbose, eval=FALSE}
 data <- prepare_B_training_data(
   data = "your_file.xlsx",
   trait_type = "binary",
@@ -1103,7 +1094,7 @@ data <- prepare_B_training_data(
 
 Examine what transformations were applied:
 
-```{r tip-metadata}
+```{r tip-metadata, eval=FALSE}
 # View all metadata
 names(data$metadata)
 
@@ -1119,7 +1110,7 @@ data$metadata$filters_applied
 
 ### Tip 3: Start Lenient, Then Tighten QC
 
-```{r tip-iterative}
+```{r tip-iterative, eval=FALSE}
 # First pass: See what you have
 data_all <- prepare_B_training_data(
   data = "your_file.xlsx",
@@ -1152,9 +1143,9 @@ data_clean <- prepare_B_training_data(
 
 Avoid re-processing every time:
 
-```{r tip-save}
+```{r tip-save, eval=FALSE}
 # Save processed data
-saveRDS(gwas_data, "my_gwas_processed.rds")
+saveRDS(prepared, "my_gwas_processed.rds")
 
 # Load later
 gwas_data <- readRDS("my_gwas_processed.rds")
@@ -1166,7 +1157,8 @@ B_estimates <- get_B(
   training_P = gwas_data$data$P,
   training_N = gwas_data$data$N,
   target_trait = "binary",
-  target_MAF = seq(0.01, 0.5, by = 0.01)
+  target_MAF = seq(0.01, 0.5, by = 0.01),
+  target_case_prop = 0.5  # Illustrative balanced target study
 )
 ```
 
@@ -1174,7 +1166,7 @@ B_estimates <- get_B(
 
 Check that data meets requirements:
 
-```{r tip-validate}
+```{r tip-validate, eval=FALSE}
 # Manual validation check
 validation <- validate_B_training_data(
   data = gwas_data$data,
@@ -1223,7 +1215,8 @@ B_estimates <- get_B(
   training_P = gwas_data$data$P,
   training_N = gwas_data$data$N,
   target_trait = "binary",
-  target_MAF = seq(0.01, 0.5, by = 0.01)
+  target_MAF = seq(0.01, 0.5, by = 0.01),
+  target_case_prop = 0.5  # Illustrative balanced target study
 )
 
 # 3. Use B estimates in GLOW tests

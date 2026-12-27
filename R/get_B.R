@@ -20,8 +20,8 @@
 #'
 #' Two estimation methods are supported: (1) direct beta method using effect
 #' sizes, and (2) p-value/Z-score method using trait-independent h-squared.
-#' When both are applicable, the function compares them and selects the
-#' better-fitting model as the primary result.
+#' When both are available the p-value prediction is primary. The beta
+#' prediction requires matching trait types and measurement units.
 #'
 #' For workflows that train once and predict many times (e.g., per-chromosome
 #' analysis), use \code{\link{train_B_model}} and \code{\link{predict_B}}
@@ -46,37 +46,19 @@
 #'   small p-values (e.g., from GWAS) to avoid numerical underflow. For example,
 #'   if p = 1e-300, use training_P_mlog10 = 300. Either training_P OR
 #'   training_P_mlog10 should be provided (not both) for p-value method
-#' @param training_N Numeric vector of sample sizes from training data. Required
-#'   for p-value/Z-score method
-#' @param target_trait Character string or NULL, trait type of target data.
-#'   Must be either "binary", "continuous", or NULL (default). For the beta
-#'   method, target_trait can be omitted if you are confident that training
-#'   and target data share the same trait type. For the p-value method,
-#'   target_trait is required. When NULL, appropriate warnings will be issued
-#'   to ensure scientific validity
-#' @param target_MAF Numeric vector of minor allele frequencies from target
-#'   data for which to predict effect sizes. Values should be in (0, 0.5].
-#'   Values > 0.5 are automatically folded to 1 - MAF with a warning
-#' @param target_SE Numeric vector of standard errors from target data.
-#'   Required when target_trait == "continuous" for p-value/Z-score method
-#' @param target_case_prop Numeric value or vector specifying the proportion of
-#'   cases in the target case-control study. This is calculated as:
-#'   number_of_cases / (number_of_cases + number_of_controls).
-#'   For example, in a balanced study with 500 cases and 500 controls,
-#'   target_case_prop = 500/1000 = 0.5.
-#'   IMPORTANT: This is NOT the population disease prevalence. For a rare disease
-#'   with 0.1\% population prevalence, a typical balanced case-control study would
-#'   have target_case_prop = 0.5, not 0.001.
-#'   Required when target_trait == "binary" for p-value/Z-score method.
-#'   Values must be in (0, 1)
-#' @param method Character string specifying which method to use: "auto" (default),
-#'   "beta", "pvalue", or "both". "auto" uses both methods when same trait and
-#'   beta available, otherwise uses pvalue method. "both" runs both methods for
-#'   comparison when both are applicable
-#' @param selection_criterion Character string specifying model selection
-#'   criterion: "R2" (default), "adj_R2", or "CV_R2". See
-#'   \code{\link{select_best_model}} for detailed guidance. Note: "CV" is
-#'   deprecated, use "CV_R2" instead
+#' @inheritParams train_B_model
+#' @param target_trait \code{"binary"} or \code{"continuous"}. Required for
+#'   the p-value method. Defaults to the training type for direct beta.
+#' @param target_sd Supply this argument by name. Positive finite scalar giving the target phenotype sample
+#'   SD for a continuous target with the p-value method.
+#' @param target_SE Deprecated alias for \code{target_sd}. Supply the phenotype SD.
+#' @param target_case_prop Study case fraction in (0, 1) for a binary target
+#'   with the p-value method. Supply one value or one per target variant.
+#' @param target_MAF Numeric vector of target minor allele frequencies in
+#'   (0, 0.5]. Larger frequencies are folded with a warning.
+#' @param method \code{"auto"} (default) and \code{"both"} fit the available
+#'   methods and prefer p-values with sample sizes. Use \code{"beta"} or
+#'   \code{"pvalue"} to require just one method.
 #' @param custom_models Optional list of custom model formulas to include in
 #'   candidate model set. Each element should be a formula object (e.g.,
 #'   \code{formula(Y ~ poly(X, 2))}). Custom models are fit alongside the 8
@@ -117,7 +99,7 @@
 #'     \item{target_summary}{List with n_predictions, trait_type, MAF_range}
 #'   }
 #'
-#'   When both methods were used, the \code{model$comparison} field is
+#'   When both predictions are available, the \code{model$comparison} field is
 #'   augmented with prediction-based comparison statistics (correlation,
 #'   RMSE, percent difference).
 #'
@@ -131,47 +113,17 @@
 #' For "train once, predict many times" workflows, call
 #' \code{\link{train_B_model}} and \code{\link{predict_B}} separately.
 #'
-#' \strong{Two Estimation Methods:}
+#' The direct beta method fits squared coefficients, and the p-value
+#' method fits \eqn{h^2(q)=Z^2/(2Nq(1-q))} at MAF \eqn{q}. The default
+#' criterion in \code{\link{select_best_model}} compares held-out magnitudes
+#' within each method. Only the p-value method converts the fitted magnitude
+#' to target units, using the target phenotype SD or case fraction as
+#' described in \code{\link{predict_B}}.
 #'
-#' \strong{Method 1: Direct Beta Method}
-#' \itemize{
-#'   \item Uses training_BETA values directly
-#'   \item Fits regression model: \eqn{BETA^2 \sim f(MAF)}
-#'   \item Best when training and target have the same trait type
-#'   \item Provides most direct relationship between MAF and effect size
-#' }
-#'
-#' \strong{Method 2: P-value/Z-score Method}
-#' \itemize{
-#'   \item Converts p-values to Z-squared using inverse chi-squared CDF
-#'   \item Calculates trait-independent function:
-#'     \eqn{h^2(q) = Z^2 / (2 * N * q * (1-q))}
-#'   \item Fits regression model: \eqn{h^2 \sim f(MAF)}
-#'   \item Converts back to trait-specific B:
-#'     \itemize{
-#'       \item Continuous: \eqn{B = h(q) * SE}
-#'       \item Binary: \eqn{B = h(q) / \sqrt{p_0 * (1-p_0)}}
-#'       where \eqn{p_0} is the case proportion in the case-control study
-#'     }
-#'   \item Can transfer information between different trait types
-#' }
-#'
-#' \strong{Method Selection Logic:}
-#' \itemize{
-#'   \item method="auto" (default): Uses "both" if same trait + BETA available,
-#'     else "pvalue"
-#'   \item method="beta": Only direct beta method (requires training_BETA)
-#'   \item method="pvalue": Only p-value/Z-score method (requires
-#'     training_P/training_N)
-#'   \item method="both": Runs both methods for comparison
-#' }
-#'
-#' \strong{Primary Method Selection (when method="both"):}
-#'
-#' When both methods are run, the function selects the better method
-#' as primary based on model quality. The method with the higher
-#' selection_criterion value (R2/adj_R2/CV_R2) is chosen. The comparison
-#' is done on the training data models (BETA^2 vs h^2).
+#' If both fits are available but the target trait type differs from the
+#' training trait type, the full result retains both fits and reports only
+#' the p-value prediction. A direct beta prediction assumes compatible
+#' coefficient units, which the caller must verify.
 #'
 #' \strong{Outlier Detection:}
 #'
@@ -311,7 +263,7 @@ get_B <- function(training_trait,
                   target_SE = NULL,
                   target_case_prop = NULL,
                   method = "auto",
-                  selection_criterion = "R2",
+                  selection_criterion = "LOOCV_MSE",
                   custom_models = NULL,
                   outlier_method = "none",
                   outlier_action = "flag",
@@ -319,12 +271,11 @@ get_B <- function(training_trait,
                   biological_rules = NULL,
                   show_model_selection = TRUE,
                   return_full = FALSE,
-                  verbose = 1) {
+                  verbose = 1,
+                  target_sd = NULL) {
 
   # ========== Validate Target-Specific Parameters ==========
-  # (target_MAF, target_trait, target_SE, target_case_prop are not passed to
-  #  train_B_model, so we validate them here before proceeding)
-
+  target_sd <- .B_target_sd(target_sd, target_SE)
   if (is.null(target_MAF)) {
     stop("target_MAF is required")
   }
@@ -337,56 +288,6 @@ get_B <- function(training_trait,
   # so use allow_zero = FALSE for consistency with training data requirements
   target_MAF <- .fold_maf(target_MAF, allow_zero = FALSE,
                           context = "target_MAF")
-
-  # Validate target_trait
- valid_target_traits <- c("binary", "continuous")
-  if (!is.null(target_trait) && !target_trait %in% valid_target_traits) {
-    stop("target_trait must be either 'binary', 'continuous', or NULL, got: ",
-         target_trait)
-  }
-
-  # ========== Validate Trait Compatibility ==========
-  # This check is specific to get_B() -- train_B_model() only knows about
-  # training traits. We need to check training vs. target compatibility here.
-
-  # Normalize training_trait for compatibility check
-  training_trait_normalized <- if (is.null(training_trait)) "mixed" else training_trait
-
-  # Determine which method will be used (approximate -- train_B_model will
-
-  # do the definitive determination, but we need to know for trait validation)
-  beta_method_possible <- training_trait_normalized %in% c("binary", "continuous") &&
-                          !is.null(training_BETA)
-  has_pvalue_data <- !is.null(training_P) || !is.null(training_P_mlog10)
-
-  if (method == "auto") {
-    validation_method <- if (beta_method_possible && has_pvalue_data) {
-      "beta"  # "both" mode, validate beta compatibility
-    } else if (beta_method_possible) {
-      "beta"
-    } else {
-      "pvalue"
-    }
-  } else if (method == "both") {
-    validation_method <- "beta"
-  } else {
-    validation_method <- method
-  }
-
-  # Only validate if the beta method will be used (pvalue method is flexible)
-  if (validation_method == "beta") {
-    validation_result <- .validate_trait_compatibility(
-      training_trait = training_trait,
-      target_trait = target_trait,
-      method = "beta"
-    )
-
-    if (!validation_result$valid) {
-      stop(validation_result$message)
-    } else if (validation_result$severity == "warning" && verbose >= 1) {
-      warning(validation_result$message, call. = FALSE)
-    }
-  }
 
   # ========== Step 1: Train the Model ==========
 
@@ -408,92 +309,57 @@ get_B <- function(training_trait,
     verbose = verbose
   )
 
-  # ========== Step 2: Predict B for Each Active Method ==========
+  # The primary prediction always follows the trained model. Missing target
+  # information for a p-value fit must not switch the method to direct beta.
+  primary <- .B_primary_method(b_model)
+  if (primary == "beta_method" && is.null(target_trait) && verbose >= 1) {
+    warning("Beta method assumes matching training and target trait types and units.",
+            call. = FALSE)
+  }
+  B_primary <- predict_B(b_model, target_MAF, target_trait = target_trait,
+                         target_sd = target_sd, target_case_prop = target_case_prop)
+  if (!return_full) return(B_primary)
 
-  B_beta_method <- NULL
-  B_pvalue_method <- NULL
+  B_beta_method <- if (primary == "beta_method") B_primary else NULL
+  B_pvalue_method <- if (primary == "pvalue_method") B_primary else NULL
+  if (b_model$method_used == "both" && training_trait == target_trait) {
+    B_beta_method <- predict_B(b_model, target_MAF, target_trait = target_trait,
+                               method = "beta_method")
+  }
 
-  if (b_model$method_used %in% c("beta_method", "both")) {
-    B_beta_method <- predict_B(
-      model = b_model,
-      target_MAF = target_MAF,
-      target_trait = target_trait,
-      target_SE = target_SE,
-      target_case_prop = target_case_prop,
-      method = "beta_method"
+  # Build glow_B_estimate with nested glow_B_model
+  result <- structure(list(
+    B = B_primary,
+    B_beta_method = B_beta_method,
+    B_pvalue_method = B_pvalue_method,
+    model = b_model,
+    target_summary = list(
+      n_predictions = length(target_MAF),
+      trait_type = target_trait,
+      MAF_range = range(target_MAF)
     )
-  }
+  ), class = "glow_B_estimate")
 
-  if (b_model$method_used %in% c("pvalue_method", "both")) {
-    B_pvalue_method <- predict_B(
-      model = b_model,
-      target_MAF = target_MAF,
-      target_trait = target_trait,
-      target_SE = target_SE,
-      target_case_prop = target_case_prop,
-      method = "pvalue_method"
+  # Add full prediction-based comparison when both methods were used
+  if (b_model$method_used == "both" &&
+      !is.null(B_beta_method) && !is.null(B_pvalue_method)) {
+    prediction_comparison <- .compare_B_methods(
+      B_beta_method, B_pvalue_method, target_MAF
     )
-  }
 
-  # ========== Step 3: Determine Primary B Values ==========
+    # Augment the model's training-time comparison with prediction stats
+    result$model$comparison$prediction <- prediction_comparison
 
-  if (b_model$method_used == "both") {
-    # Use the method selected by training-time criterion comparison
-    method_selected <- b_model$comparison$method_selected
-    B_primary <- if (method_selected == "beta_method") {
-      B_beta_method
-    } else {
-      B_pvalue_method
+    if (verbose >= 2) {
+      message(sprintf(
+        "Prediction comparison: correlation = %.3f, mean %% diff = %.1f%%",
+        prediction_comparison$correlation,
+        prediction_comparison$mean_percent_diff
+      ))
     }
-  } else if (b_model$method_used == "beta_method") {
-    B_primary <- B_beta_method
-  } else {
-    # pvalue_method
-    B_primary <- B_pvalue_method
   }
 
-  # ========== Step 4: Return Results ==========
-
-  if (return_full) {
-
-    # Build glow_B_estimate with nested glow_B_model
-    result <- structure(list(
-      B = B_primary,
-      B_beta_method = B_beta_method,
-      B_pvalue_method = B_pvalue_method,
-      model = b_model,
-      target_summary = list(
-        n_predictions = length(target_MAF),
-        trait_type = target_trait,
-        MAF_range = range(target_MAF)
-      )
-    ), class = "glow_B_estimate")
-
-    # Add full prediction-based comparison when both methods were used
-    if (b_model$method_used == "both" &&
-        !is.null(B_beta_method) && !is.null(B_pvalue_method)) {
-      prediction_comparison <- .compare_B_methods(
-        B_beta_method, B_pvalue_method, target_MAF
-      )
-
-      # Augment the model's training-time comparison with prediction stats
-      result$model$comparison$prediction <- prediction_comparison
-
-      if (verbose >= 2) {
-        message(sprintf(
-          "Prediction comparison: correlation = %.3f, mean %% diff = %.1f%%",
-          prediction_comparison$correlation,
-          prediction_comparison$mean_percent_diff
-        ))
-      }
-    }
-
-    return(result)
-
-  } else {
-    # Simple vector return
-    return(B_primary)
-  }
+  result
 }
 
 

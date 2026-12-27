@@ -85,6 +85,8 @@ call_weight_fn <- function(fn, all_args) {
 #'   columns = variants) to the result list as \code{weights}. The matrix
 #'   is the exact set of weights consumed by the test, so callers can
 #'   persist it for drilldown without risk of recomputation drift.
+#' @param omnibus_weights Relative weights in the final CCT. See
+#'   \code{\link{resolve_omnibus_weights}} for names, formulas and examples.
 #' @param ... Additional arguments passed to weight functions (via
 #'   \code{call_weight_fn}) and the test routine (\code{omni_SgZ_test}, which
 #'   forwards them to \code{p.GFisher}). Weight functions only receive
@@ -132,7 +134,9 @@ call_weight_fn <- function(fn, all_args) {
 #' @noRd
 run_bsf_tests <- function(Zscores, M, Bstar, PI, test_specs,
                            include_snv_cct = TRUE,
-                           return_weights = FALSE, ...) {
+                           return_weights = FALSE, ...,
+                           omnibus_weights = "equal") {
+  .check_omnibus_args(omnibus_weights, include_snv_cct, names(list(...)))
 
   # ========== STEP 1: Validate specs, check uniqueness ==========
   test_specs <- lapply(test_specs, validate_test_spec)
@@ -155,6 +159,7 @@ run_bsf_tests <- function(Zscores, M, Bstar, PI, test_specs,
   all_W <- list()
   all_DF <- list()
   all_names <- list()
+  diagnostics <- list()
 
   for (spec in test_specs) {
     # Build argument pool for weight functions
@@ -177,6 +182,11 @@ run_bsf_tests <- function(Zscores, M, Bstar, PI, test_specs,
 
     for (wt_fn in spec$weight_fns) {
       wt_result <- call_weight_fn(wt_fn, all_args)
+      info <- attr(wt_result, "weight_diagnostics", exact = TRUE)
+      if (length(info)) {
+        names(info) <- paste0(spec$family, "_", sub("^APE", "APR", names(info)))
+        diagnostics <- c(diagnostics, info)
+      }
       if (!is.null(wt_result)) {
         for (wt_name in names(wt_result)) {
           # Optimal_Weights_M returns column matrices (p x 1); equal weights
@@ -214,22 +224,35 @@ run_bsf_tests <- function(Zscores, M, Bstar, PI, test_specs,
     W = WT_combined,
     M = M,
     p.type = test_specs[[1]]$p.type,
+    auxiliary = include_snv_cct,
+    omit_unresolved = any(is.finite(DF_combined)),
     ...
   )
 
   # Rename the BSF CCT row (last row from omni_SgZ_test is the CCT)
   n_individual <- length(combined_names)
+  if (length(omni_result$omitted)) {
+    warning("Omitting Burden components with unresolved variance: ",
+            paste(combined_names[omni_result$omitted], collapse = ", "), call. = FALSE)
+  }
   rownames(omni_result$STAT)[n_individual + 1] <- "BSF_Omni"
   rownames(omni_result$PVAL)[n_individual + 1] <- "BSF_Omni"
 
   # ========== STEP 5: SNV-level CCT and final omnibus ==========
   if (include_snv_cct) {
     snv_pvals <- 2 * pnorm(-abs(Zscores))
-    snv_cct <- cct_test(snv_pvals)
+    snv_cct <- cct_test(snv_pvals, auxiliary = TRUE)
 
-    # Final omnibus: individual p-values (not the BSF CCT) + SNV CCT
-    individual_pvals <- omni_result$PVAL[1:n_individual, 1]
-    final_cct <- cct_test(c(individual_pvals, snv_cct$pval_cct))
+    # Expand the SNV contribution before summing. Back-transforming
+    # a rounded CCT probability can lose the entire upper tail.
+    w <- .resolve_weights(omnibus_weights, paste0("GLOW_", combined_names),
+                          omni_result$omitted)
+    idx <- seq_len(n_individual)
+    final_cct <- GFisher::weighted_cct(
+      c(omni_result$PVAL[idx, 1L], snv_pvals),
+      c(w[idx], rep(w[["GLOW_SNV_CCT"]] / length(snv_pvals), length(snv_pvals))),
+      p_cap = .glow_cct_cap
+    )
 
     result_stat <- rbind(omni_result$STAT, snv_cct$cct, final_cct$cct)
     result_pval <- rbind(omni_result$PVAL, snv_cct$pval_cct, final_cct$pval_cct)
@@ -249,6 +272,23 @@ run_bsf_tests <- function(Zscores, M, Bstar, PI, test_specs,
     test_names = rownames(result_pval)
   )
 
+  if (include_snv_cct) {
+    result$cct_input_cap <- .glow_cct_cap
+    result$omnibus_weights <- omnibus_weights
+    result$effective_omnibus_weights <- w
+    set_end <- which(omni_result$PVAL[idx, 1L] %in% c(0, 1) & w[idx] > 0)
+    unit_end <- which(snv_pvals %in% c(0, 1) & w[["GLOW_SNV_CCT"]] > 0)
+    if (length(set_end) || length(unit_end)) {
+      result$cct_endpoints <- list(
+        components = stats::setNames(omni_result$PVAL[set_end, 1L], names(w)[set_end]),
+        units = stats::setNames(snv_pvals[unit_end], as.character(unit_end))
+      )
+    }
+  }
+  if (length(diagnostics)) result$weight_diagnostics <- diagnostics
+  if (length(omni_result$omitted)) {
+    result$omitted_burden <- combined_names[omni_result$omitted]
+  }
   if (isTRUE(return_weights)) {
     # WT_combined has scheme rownames set above; rows = schemes, cols = variants
     result$weights <- WT_combined

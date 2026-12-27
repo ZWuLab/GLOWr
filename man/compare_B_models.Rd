@@ -7,7 +7,7 @@
 compare_B_models(
   B_result,
   which_method = "both",
-  criterion = "R2",
+  criterion = NULL,
   plot = TRUE,
   verbose = 1
 )
@@ -20,8 +20,9 @@ compare_B_models(
 \item{which_method}{Character string specifying which method to analyze:
 "beta", "pvalue", or "both" (default)}
 
-\item{criterion}{Character string specifying selection criterion to highlight:
-"R2" (default), "adj_R2", or "CV_R2"}
+\item{criterion}{Score for ordering curves within each method. NULL uses
+the saved criterion. Alternatively specify \code{"LOOCV_MSE"},
+\code{"R2"}, \code{"adj_R2"}, or \code{"CV_R2"}.}
 
 \item{plot}{Logical. If TRUE (default), creates a visualization comparing models}
 
@@ -36,45 +37,22 @@ A data frame with one row per model containing:
 \item R2: R-squared value
 \item adj_R2: Adjusted R-squared
 \item CV_R2: Cross-validated R-squared (if requested)
-\item is_best: Logical indicating if this is the selected model (by criterion)
+\item LOOCV_MSE: Mean squared error of held-out magnitudes, or NA for
+an old model without that score
+\item is_best: Logical indicating the curve selected during training
 \item method: Which estimation method ("beta_method" or "pvalue_method")
 }
 }
 \description{
-Fits and compares all 8 candidate regression models for B estimation,
-returning a summary table with fit statistics. This helps users understand
-which transformations best capture the MAF-effect size relationship.
+Display the fitted curves and their scores, grouped by estimation method.
+The marks identify the curves selected during training.
 }
 \details{
-The function fits all 8 candidate models:
-\enumerate{
-\item Y ~ X
-\item Y ~ f(X) where f(X) = X(1-X)
-\item Y ~ log(X)
-\item Y ~ log(f(X))
-\item log(Y) ~ X
-\item log(Y) ~ f(X)
-\item log(Y) ~ log(X)
-\item log(Y) ~ log(f(X))
+The table uses stored results without refitting. Within a method, smaller
+\code{LOOCV_MSE} means less error on the common magnitude scale. The
+beta and p-value methods have different targets and separate rankings.
+Each R-squared diagnostic refers to the response scale of its own fit.
 }
-
-For the beta method, Y = BETA^2. For the p-value method, Y = h^2.
-
-\strong{Model Selection Criteria:}
-\itemize{
-\item \strong{R^2:} Proportion of variance explained. Higher is better.
-Preferred when sample size is large (>100).
-\item \strong{Adjusted R^2:} R^2 adjusted for number of predictors. Higher is better.
-Balances fit and parsimony. Good for small-medium samples.
-\item \strong{CV_R2:} Cross-validated R^2. Higher is better.
-Most robust against overfitting. Recommended for small samples.
-}
-}
-\section{Computational Complexity}{
-
-O(8 * n) where n is the number of training variants
-}
-
 \examples{
 \dontrun{
 # Run get_B with both methods
@@ -91,11 +69,8 @@ result <- get_B(
   return_full = TRUE
 )
 
-# Compare all models
-model_comparison <- compare_B_models(result, criterion = "R2", plot = TRUE)
-
-# View results sorted by R^2
-model_comparison[order(-model_comparison$R2), ]
+# View each method's candidates in order of increasing prediction error
+compare_B_models(result, criterion = "LOOCV_MSE", plot = TRUE)
 
 # Also works with glow_B_model directly
 b_model <- train_B_model(...)

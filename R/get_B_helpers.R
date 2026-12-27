@@ -15,9 +15,9 @@
 #' where \eqn{r_i} is the residual from the full model and \eqn{h_{ii}} is
 #' the i-th diagonal element of the hat matrix.
 #'
-#' This approach is mathematically equivalent to explicitly refitting the model
-#' n times, but is O(n) instead of O(n^2) in complexity, providing a 50-100x
-#' speedup for typical training sample sizes (n=50-100).
+#' The candidate diagnostics use the same calculation on the fitted response
+#' scale. Use \code{LOOCV_MSE} in \code{\link{select_best_model}} to compare
+#' models with different response transformations.
 #'
 #' @param X Predictor variable(s) - can be a vector, matrix, or data frame
 #' @param Y Response variable (numeric vector of length n)
@@ -36,13 +36,8 @@
 #'   }
 #'
 #' @details
-#' The function handles edge cases gracefully:
-#' - Returns 0 if the model fails to fit
-#' - Returns 0 if R^2 is NA or infinite
-#' - Returns negative values if the model performs poorly (this is valid and expected)
-#'
-#' For high-leverage points (h_ii close to 1), the denominator is protected
-#' against division by zero using a minimum threshold.
+#' This function returns zero when fitting fails or the score is undefined.
+#' Model selection instead marks undefined scores as missing.
 #'
 #' IMPORTANT: When model_formula references transformed variables (e.g., logY, logX),
 #' those variables must either be:
@@ -56,9 +51,6 @@
 #' @keywords internal
 #' @noRd
 cv_r_squared <- function(X, Y, model_formula, model_env = parent.frame(), verbose = 0) {
-
-  # Get sample size
-  n <- length(Y)
 
   # Create data frame for modeling
   # Handle different input types: vector, matrix, or data frame
@@ -89,52 +81,69 @@ cv_r_squared <- function(X, Y, model_formula, model_env = parent.frame(), verbos
     return(0)
   }
 
-  # Get the response variable from the fitted model
-  # This ensures we use the same transformed Y that was used in fitting
-  # (e.g., if formula is logY ~ X, this gets logY values)
-  Y_response <- model.response(model.frame(fit))
+  score <- .B_loo_scores(fit)$CV_R2
+  if (verbose >= 1) message("  CV R^2 = ", score)
+  if (is.finite(score)) score else 0
+}
 
-  # Calculate LOOCV predictions analytically using PRESS statistic
-  # Formula: y_hat_(-i) = y_i - r_i / (1 - h_ii)
-  # where r_i = residual, h_ii = i-th diagonal of hat matrix
 
-  # Get residuals from full model
-  residuals <- residuals(fit)
-
-  # Get diagonal of hat matrix H = X(X'X)^(-1)X'
-  # hatvalues() is an efficient built-in R function for this
-  hat_values <- hatvalues(fit)
-
-  # Protect against division by zero for high-leverage points
-  # (points with h_ii very close to 1)
-  safe_hat <- pmax(hat_values, 1e-10)
-
-  # Compute LOOCV predictions
-  # This is mathematically equivalent to refitting n models,
-  # but only requires fitting one model
-  predictions <- Y_response - residuals / (1 - safe_hat)
-
-  # Calculate R-squared from LOOCV predictions
-  ss_res <- sum((Y_response - predictions)^2)   # Residual sum of squares
-  ss_tot <- sum((Y_response - mean(Y_response))^2)       # Total sum of squares
-
-  r_squared <- 1 - (ss_res / ss_tot) # Negative r_squared is possible by the formula - it indicates predictions are worse than using the mean. 
-
-  # Verbose output for debugging
-  if (verbose >= 1) {
-    message("  CV R^2 calculation: ss_res = ", round(ss_res, 4),
-            ", ss_tot = ", round(ss_tot, 4),
-            ", raw CV R^2 = ", round(r_squared, 4))
+#' Score the same held-out observations for every candidate
+#'
+#' @param fit A fitted least-squares model.
+#' @param Y Positive squared magnitudes on their own scale, or NULL to compute CV R-squared only.
+#' @return List of CV_R2 on the fitted scale and LOOCV_MSE on the magnitude scale.
+#'   An undefined score is NA.
+#' @details With a fixed design, the deleted residual equals the full residual
+#'   divided by one minus its leverage. For the standard candidates this takes
+#'   linear time. Never drop individual folds to rescue an unstable score.
+#' @keywords internal
+#' @noRd
+.B_loo_scores <- function(fit, Y = NULL) {
+  scores <- list(CV_R2 = NA_real_, LOOCV_MSE = NA_real_)
+  response <- model.response(model.frame(fit))
+  if (fit$rank < length(coef(fit)) || fit$df.residual < 1L ||
+      !is.null(fit$na.action) || (!is.null(Y) && length(response) != length(Y))) {
+    return(scores)
   }
 
-  # Handle edge cases
-  # This can occur with perfect fits, rank-deficient models, etc.
-  if (is.na(r_squared) || is.infinite(r_squared)) {
-    if (verbose >= 1) {
-      message("  Warning: R^2 calculation resulted in ", r_squared, ", returning 0")
-    }
-    return(0)
+  # Deleting a point with leverage one changes the design rank. Near one,
+  # roundoff in the denominator can dominate the deleted residual.
+  denom <- 1 - hatvalues(fit)
+  if (any(!is.finite(denom) | denom <= sqrt(.Machine$double.eps))) return(scores)
+  deleted_residual <- residuals(fit) / denom
+  held_out <- response - deleted_residual
+  if (any(!is.finite(held_out))) return(scores)
+
+  # Keep the CV R-squared diagnostic separate. It can be undefined for a
+  # constant response even when the magnitude score is well defined.
+  total <- sum((response - mean(response))^2)
+  if (is.finite(total) && total > 0) {
+    r2 <- 1 - sum(deleted_residual^2) / total
+    if (is.finite(r2)) scores$CV_R2 <- r2
   }
 
-  return(r_squared)
+  if (!is.null(Y)) {
+    predicted <- .B_magnitude(held_out, formula(fit)[[2L]])
+    mse <- mean((predicted - sqrt(Y))^2)
+    if (is.finite(mse)) scores$LOOCV_MSE <- mse
+  }
+  scores
+}
+
+
+#' Back-transform predictions to the magnitude used in scoring and prediction
+#'
+#' @param predicted Numeric predictions on the fitted response scale.
+#' @param response Left side of the fitted formula.
+#' @return Numeric vector of effect magnitudes or standardized magnitudes.
+#' @details Preserve the absolute-value convention for a negative predicted
+#'   square. Halve the log prediction before exponentiation to avoid overflow.
+#' @keywords internal
+#' @noRd
+.B_magnitude <- function(predicted, response) {
+  if (identical(response, quote(logY)) || identical(response, quote(log(Y)))) {
+    exp(predicted / 2)
+  } else {
+    sqrt(abs(predicted))
+  }
 }

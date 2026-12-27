@@ -1,3 +1,200 @@
+# GLOWr 0.4.0
+
+GLOWr now requires GFisher 0.4.0 or later. `DESCRIPTION` states R 4.3.0 or
+later, which GFisher already required. An analysis run with the same
+arguments as in 0.3.8 can retain different variants, select a different
+effect-size model, and return different p-values. To reproduce an earlier
+analysis, keep the original package versions, settings, and fitted models.
+
+## Which variants enter a region test?
+
+- The default `ld_threshold` changed from 0.9 to 1 in `filter_variants_ld()`,
+  `prepare_glow_input()`, and `glow_region_test()`. This skips pairwise
+  pruning by absolute genotype correlation. The separate check for linear
+  dependence remains on. To restore the previous pruning rule, set
+  `ld_threshold = 0.9` and `remove_lindep = TRUE`.
+- To keep all variable columns at this step, set `ld_threshold = 1` and
+  `remove_lindep = FALSE`. Constant columns are excluded even for a single
+  variant. The defaults for collapsing rare variants are unchanged. Variants
+  with minor allele count below 10 form one unit, with summed dosages and
+  mean values of B and PI.
+
+## Training and reusing effect-size models
+
+- New B models select a curve within each method by the smallest leave-one-out
+  mean squared error of the predicted effect magnitudes (`"LOOCV_MSE"`).
+  For the old criterion, set `selection_criterion = "R2"` in `train_B_model()`,
+  `get_B()`, or `get_B_advanced()`, or `criterion = "R2"` in `select_best_model()`.
+  `get_B_auto()` uses the new criterion. In `get_B_advanced()`,
+  `cross_validation = TRUE` now selects `"LOOCV_MSE"`. To request the old
+  cross-validation score, use `cross_validation = FALSE` and
+  `selection_criterion = "CV_R2"`.
+- With `method = "auto"` or `"both"`, each method uses its own eligible rows.
+  Each needs at least three usable observations and a finite selection score.
+  A single `training_N` can apply to all variants. If both fits succeed, the
+  p-value fit is primary because the two methods measure error on different
+  scales. Choosing `"R2"` alone does not restore the old comparison between
+  methods. Use `method = "beta"` to require direct coefficients in matching
+  trait types and units, or `"pvalue"` to require the p-value fit.
+- **Supply the target phenotype scale for p-value fits.** For positive minor
+  allele frequencies, `predict_B()` now stops if `target_trait` is missing.
+  For `"binary"`, pass the case fraction in the analysis sample as
+  `target_case_prop`. For `"continuous"`, pass the sample standard deviation
+  of the phenotype as one positive number, using `target_sd` by name.
+  In `predict_B()`, `get_B()`, `get_B_auto()` and `get_B_advanced()`,
+  the former positional argument still binds to `target_SE`. A non-null
+  value produces a deprecation warning. Review these calls before rerunning.
+  Neither a vector nor a coefficient standard error is appropriate.
+  With `B_model`, pass `target_trait` and the corresponding
+  `target_sd` or `target_case_prop` to `prepare_glow_input()`.
+  `glow_region_test()` obtains them from the null-model sample.
+- **Region tests with a p-value fit change.** Through 0.3.8,
+  `prepare_glow_input()` and `glow_region_test()` predicted B from a fitted
+  model without the target phenotype scale, so a p-value fit entered the
+  tests as the standardized magnitude `h` itself. Both functions now convert
+  it to the scale of the analysis phenotype: `h / sqrt(p0 * (1 - p0))` for a
+  binary trait with case fraction `p0`, and `h` times the sample standard
+  deviation for a continuous trait. The optimal weights depend on the size
+  of B, so the set-test and omnibus p-values of a scan change even with the
+  same saved model. A direct beta fit is used as it is. It must have been
+  trained on the trait type of the analysis. `predict_B()` and
+  `glow_region_test()` now stop when the two differ, the latter before it
+  reads a region. 0.3.8 did not compare them.
+- **Saved models retain their primary method.** The file format remains 1.
+  Refit to apply the new selection rules. New fitted `lm` objects from
+  `train_B_model()` record `B_method` and `training_trait` as attributes.
+  For an older `lm` extracted from a p-value fit, specify
+  `method = "pvalue_method"` in `predict_B()`. Automatic prediction treats
+  an unmarked `lm` as a direct beta fit.
+- `training_summary$n_used` counts rows in the primary fit.
+  `get_B_diagnostics()` uses that fit for residual diagnostics.
+  `compare_B_models()` ranks curves separately by method using the saved
+  criterion by default. The new `LOOCV_MSE` column is `NA` for older fits
+  without this score. `is_best` identifies the original selection.
+  Custom formulas must predict `Y`, `logY`, or `log(Y)` using only
+  `X`, `fX`, `logX`, or `logfX`.
+- Smaller changes in training and prediction:
+  - A custom curve with `log(Y)` on the left side is now back-transformed
+    like the built-in `logY` curves. In 0.3.8 its prediction was read as a
+    prediction of `Y`, so predictions from a saved model with such a curve
+    change.
+  - A row with a missing or nonfinite coefficient, p-value, or sample size
+    is left out of the method that needs that value and kept for the other
+    method. In 0.3.8 a missing p-value stopped the call.
+  - `method = "both"` fits the direct beta method alone, with a message,
+    when the p-values or sample sizes are missing or fewer than three rows
+    are usable for the p-value fit. In 0.3.8 it stopped.
+  - With `selection_criterion = "CV_R2"`, training stops when no candidate
+    curve has a finite score. In 0.3.8 it warned and selected by R-squared.
+  - A vector `target_case_prop` in `predict_B()` must have the length of
+    `target_MAF`. In 0.3.8 it had to match the number of positive
+    frequencies.
+  - For a p-value given as `training_P_mlog10` above 324, the chi-squared
+    statistic is now the exact quantile. In 0.3.8 a leading-term formula
+    took over above 324 and was 0.5 percent too large there, so the
+    training responses of such variants were slightly too large.
+
+## Omnibus p-values and numerical changes
+
+- The new `omnibus_weights` argument in `GLOW_Omni()`, `GLOW_Omni_byP()`,
+  `glow_test()`, and `glow_region_test()` controls the final Cauchy
+  combination test (CCT). The default `"equal"` gives each of the usual
+  13 set tests and `GLOW_SNV_CCT` a weight of 1/14 when all are defined.
+  `"equal_bsf_snv"` gives half to the set tests together and half to
+  `GLOW_SNV_CCT`. To give the single-variant
+  group one quarter, use `c(GLOW_BSF_Omni = 3, GLOW_SNV_CCT = 1)`.
+  Choose weights in advance. A named vector or list assigns zero weight
+  to omitted components. Use `resolve_omnibus_weights()` to inspect
+  the component names and normalized weights.
+- Each GLOW CCT now limits its inputs to at most 0.999, where 0.3.8 used
+  0.9. The final test divides the single-variant weight equally among tested
+  units and uses their two-sided p-values directly. A collapsed group counts
+  once. The individual test p-values are reported as computed. For the same
+  inputs and weights, the limit of 0.999 never gives a smaller combined
+  p-value than the limit of 0.9, and a combined p-value near a genome-wide
+  threshold changes little.
+- **Expect more `GLOW_Omni` values near one.** A set-test p-value of the
+  hybrid approximation can equal one exactly. With the default weights, one
+  such component now brings `GLOW_Omni` to about 0.986 unless the other
+  components carry strong evidence. Under the limit of 0.9 the same
+  component moved the combination far less. In a gene scan of one
+  case-control cohort, 15 percent of the genes had at least one such
+  component. The large p-values in a QQ plot of `GLOW_Omni` (the points near
+  the origin) and its median-based inflation factor are therefore not
+  comparable with those of 0.3.8.
+- For one unit, `glow_test()` previously returned the single-variant p-value
+  without a limit in every row. Its CCT rows now use the limit. A zero
+  p-value with positive weight gives a combined p-value of zero.
+- `Optimal_Weights_M()` uses factorized solves. For singular or poorly
+  conditioned transformed-score covariances, it uses the resolved
+  eigenspace. If the modeled shift is incompatible or the numerical rank
+  is zero, GLOWr warns and uses equal weights for that scheme. The default
+  still clips negative weights after solving.
+- **Inputs that now stop.** For a weight covariance with a condition number
+  above 1e10, 0.3.8 warned, replaced the matrix with the nearest positive
+  definite one (`Matrix::nearPD()`), and inverted that. 0.4.0 does not
+  repair the matrix. `Optimal_Weights_M()` stops when a weight covariance
+  has a nonfinite entry, is asymmetric beyond rounding, or has a negative
+  eigenvalue beyond 1e-10 of its largest absolute eigenvalue. It also stops
+  when the solve for the weights of `GLOW_Burden_APR` leaves a relative
+  residual above 1e-9. A Burden test stops when the null variance of its
+  contrast is nonfinite or negative beyond rounding. `glow_region_test()`
+  then returns `status = "error"` with the message and no p-values, and a
+  scan lists the region among its errors without a result row. In a gene
+  scan of one case-control cohort, none of the 15,505 genes stopped. None
+  of the 496,160 tests of these genes on simulated null phenotypes stopped
+  either.
+- The built-in SKAT weights use exact quadratic moments. Fisher weights
+  use a compiled Hermite recurrence. Both calculations compute small mean
+  changes directly to reduce cancellation. The default for SKAT and Fisher
+  component p-values remains GFisher's hybrid approximation (`"HYB"`),
+  which now handles singular positive semidefinite matrices.
+- If a Burden contrast has numerically unresolved variance, a mixed omnibus
+  test warns and reports `NA` for that row. The combination requires
+  positive weight on at least one remaining test. Otherwise it stops.
+  A Burden-only test stops. Inspect `omitted_burden` and `weight_diagnostics`
+  when present. The final CCT records `omnibus_weights`,
+  `effective_omnibus_weights`, `cct_input_cap`, and any exact zero or one
+  among positive-weight inputs in `cct_endpoints`. These fields are in the
+  omnibus result, in `glow_test()` under `raw$omni`, and in regional
+  `evidence` when `return_evidence = TRUE`.
+
+## Signed scores and the STAAR comparison
+
+- `marginal_scan()` and `glow_drilldown_df()` gain the argument
+  `score_output`. Their defaults return the columns of 0.3.8. In the scan
+  the default is `"ref"`: the scores count REF copies, the dosage that the
+  GDS file stores. In the drill-down the default is `"unit"`: one score for
+  each tested unit.
+- For diploid biallelic variants, `score_output = "minor"` counts the less
+  frequent allele in the analysis sample (REF at a tie). The scan requires
+  mean imputation in this mode, and it stops at a record that is not
+  biallelic, has an unknown allele, or has no called genotype. Its score
+  columns then use the raw minor-allele scale.
+- In minor-allele output, both functions append `counted`, `other`,
+  `counted_frequency`, `flipped_from_ref`, `z_scale`, and standard and
+  saddlepoint-adjusted (SPA) scores and p-values
+  with `_raw` and `_cal` suffixes. In `marginal_scan()` a multiplier other
+  than 1 requires minor-allele output. `glow_drilldown_df()` adds
+  `variant_id` and retains the columns describing test units.
+  The appended variant scores are missing for removed variants and
+  members of collapsed groups. In the drill-down this option needs regional
+  evidence written by GLOWr 0.4.0 or later. Evidence written by an earlier
+  version supports `"unit"` only.
+- `extract_variant_set()` adds a logical vector, `biallelic`. Regional
+  evidence records `z_scale`, `b_method`, `target_trait`, the applicable
+  target scale for a fitted model, `ld_threshold`, and `remove_lindep`.
+  Its `post_filter` table adds `flipped_from_ref` and `counted_frequency`.
+- `glow_region_test()` now applies `z_scale` to embedded STAAR scores as
+  well as GLOW scores. Use the default `z_scale = 1` for native STAAR.
+  Other multipliers require an unrelated binomial or Gaussian GLM.
+  Report those results as score-adjusted STAAR. STAAR still uses ordinary
+  scores when GLOW uses SPA. The Burden and SKAT statistics, and every
+  statistic of a binomial model, are rescaled exactly. With a Gaussian
+  model, the ACAT-V statistic of an individual common variant is rescaled
+  up to a relative difference of at most the fraction of the residual
+  variance that the variant explains.
+
 # GLOWr 0.3.8
 
 - **`annotate_favor()` writes any one-value column of the FAVOR database.** Up to 0.3.7 the

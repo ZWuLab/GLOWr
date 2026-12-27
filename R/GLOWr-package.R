@@ -42,24 +42,14 @@
 #'   \item \code{\link{glow_cache_info}}: Check cache status
 #' }
 #'
-#' @section Performance Features:
+#' @section Variant and test weights:
 #'
-#' GLOWr includes several performance optimizations:
-#' \itemize{
-#'   \item \strong{Robust Matrix Inversion}: Automatic correction for ill-conditioned
-#'     correlation matrices using nearPD (handles condition numbers up to 10^13)
-#'   \item \strong{Covariance Caching}: H0 covariance matrices are cached to speed up
-#'     omnibus tests and permutation procedures
-#'   \item \strong{Fast Paths}: Optimized computation for independent variants and
-#'     simple transformations
-#'   \item \strong{Efficient Scaling}: Typical genes (500 variants) analyze in < 1 second;
-#'     genome-wide scans feasible in hours
-#' }
+#' \code{\link{Optimal_Weights_M}} computes variant weights by solving
+#' linear systems. For singular transformed-score covariances it uses a
+#' spectral decomposition and reports diagnostics by weight scheme.
 #'
-#' Performance can be controlled via:
-#' \itemize{
-#'   \item \code{options(GLOWr.use_cache = TRUE/FALSE)} - Enable/disable caching
-#' }
+#' To specify how much weight each test receives in the final Cauchy
+#' combination, see \code{\link{resolve_omnibus_weights}}.
 #'
 #' @section Typical Workflow:
 #'
@@ -71,9 +61,9 @@
 #'    \code{PI <- get_PI(...)}
 #'
 #' 3. **Run GLOW tests**:
-#'    \code{burden_result <- GLOW_Burden(scores$Zscores, scores$M_Z, B, PI)}
-#'    \code{skat_result <- GLOW_SKAT(scores$Zscores, scores$M_Z, B, PI)}
-#'    \code{omni_result <- GLOW_Omni(scores$Zscores, scores$M_Z, B, PI)}
+#'    \code{burden_result <- GLOW_Burden(scores, B, PI)}
+#'    \code{skat_result <- GLOW_SKAT(scores, B, PI)}
+#'    \code{omni_result <- GLOW_Omni(scores, B, PI)}
 #'
 #' @section References:
 #'
@@ -89,6 +79,7 @@
 
 ## usethis namespace: start
 #' @importFrom stats cor pnorm qnorm integrate dnorm
+#' @importFrom utils head read.table str write.csv
 #' @importFrom GFisher p.GFisher
 #' @importFrom SPAtest ScoreTest_SPA
 #' @importFrom glmnet cv.glmnet

@@ -3,7 +3,7 @@
 
 test_that("glow_preprocessing_defaults() is the one source of the function defaults", {
   d <- glow_preprocessing_defaults()
-  expect_identical(d, list(ld_threshold = 0.9, mac_threshold = 10L, collapse_method = "mean"))
+  expect_identical(d, list(ld_threshold = 1, mac_threshold = 10L, collapse_method = "mean"))
   expect_identical(eval(formals(prepare_glow_input)$ld_threshold), d$ld_threshold)
   expect_identical(eval(formals(prepare_glow_input)$mac_threshold), d$mac_threshold)
   expect_identical(eval(formals(prepare_glow_input)$collapse_method), d$collapse_method)

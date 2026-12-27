@@ -270,12 +270,8 @@ test_that("predict_B handles method_used='both' in glow_B_model", {
   B_beta <- predict_B(model, c(0.1, 0.2), method = "beta_method")
   expect_true(is.numeric(B_beta))
 
-  # P-value method without target_trait issues a warning (returns sqrt(h2))
-  expect_warning(
-    B_pval <- predict_B(model, c(0.1, 0.2), method = "pvalue_method"),
-    "target_trait"
-  )
-  expect_true(is.numeric(B_pval))
+  expect_identical(B, B_beta)
+  expect_error(predict_B(model, c(0.1, 0.2), method = "pvalue_method"), "target_trait")
 
   # P-value method with proper params works without warning
   B_pval2 <- predict_B(model, c(0.1, 0.2), method = "pvalue_method",
@@ -302,21 +298,16 @@ test_that("predict_B with pvalue model and continuous trait conversion", {
 
   B <- predict_B(model, c(0.05, 0.1, 0.2),
                  target_trait = "continuous",
-                 target_SE = 0.5)
+                 target_sd = 0.5)
   expect_true(is.numeric(B))
   expect_equal(length(B), 3)
   expect_true(all(B >= 0))
 })
 
-test_that("predict_B with pvalue model warns when target_trait is NULL", {
+test_that("predict_B cannot return unscaled h when target_trait is missing", {
   model <- .make_test_glow_B_model(method = "pvalue_method")
-
-  expect_warning(
-    B <- predict_B(model, c(0.05, 0.1, 0.2)),
-    "target_trait"
-  )
-  expect_true(is.numeric(B))
-  expect_equal(length(B), 3)
+  expect_error(predict_B(model, c(0.05, 0.1, 0.2)), "target_trait")
+  expect_identical(predict_B(model, c(0, 0)), c(0, 0))
 })
 
 test_that("predict_B pvalue method errors without required binary params", {
@@ -333,7 +324,7 @@ test_that("predict_B pvalue method errors without required continuous params", {
 
   expect_error(
     predict_B(model, c(0.1), target_trait = "continuous"),
-    "target_SE"
+    "target_sd"
   )
 })
 
@@ -353,32 +344,35 @@ test_that("predict_B pvalue method validates target_case_prop range", {
   )
 })
 
-test_that("predict_B pvalue method accepts scalar target_SE", {
+test_that("predict_B pvalue method accepts scalar target_sd", {
   model <- .make_test_glow_B_model(method = "pvalue_method")
 
   # Scalar should be recycled
   B <- predict_B(model, c(0.05, 0.1, 0.2),
                  target_trait = "continuous",
-                 target_SE = 0.5)
+                 target_sd = 0.5)
   expect_equal(length(B), 3)
 })
 
-test_that("predict_B pvalue method accepts vector target_SE", {
+test_that("target_sd is one positive finite phenotype SD", {
   model <- .make_test_glow_B_model(method = "pvalue_method")
-
-  # Vector must match length
-  B <- predict_B(model, c(0.05, 0.1, 0.2),
-                 target_trait = "continuous",
-                 target_SE = c(0.5, 0.6, 0.7))
-  expect_equal(length(B), 3)
-
-  # Wrong length should error
-  expect_error(
-    predict_B(model, c(0.05, 0.1, 0.2),
-              target_trait = "continuous",
-              target_SE = c(0.5, 0.6)),
-    "same length"
-  )
+  maf <- c(0.1, 0.2)
+  for (bad in list(0, -1, NA_real_, Inf, NaN, c(.5, .6), numeric(), "2", matrix(2))) {
+    expect_error(predict_B(model, maf, "continuous", target_sd = bad), "target_sd")
+  }
+  expect_warning(old <- predict_B(model, maf, "continuous", target_SE = 2), "deprecated")
+  expect_equal(old, predict_B(model, maf, "continuous", target_sd = 2))
+  expect_warning(positional <- predict_B(model, maf, "continuous", 2), "deprecated")
+  expect_equal(positional, old)
+  # The positions of target_SE in the public interfaces before target_sd.
+  for (fn in list(predict_B, get_B, get_B_auto, get_B_advanced)) {
+    fields <- names(formals(fn))
+    expect_identical(fields[match("target_case_prop", fields) - 1L], "target_SE")
+    expect_identical(fields[length(fields)], "target_sd")
+  }
+  expect_error(predict_B(model, maf, "continuous", target_sd = 2, target_SE = 2), "both")
+  expect_error(suppressWarnings(predict_B(model, maf, "continuous", target_SE = c(2, 2))),
+               "scalar")
 })
 
 test_that("predict_B pvalue method accepts scalar target_case_prop", {
@@ -441,23 +435,64 @@ test_that("predict_B binary conversion scales with case proportion", {
   expect_true(all(B_low > B_balanced))
 })
 
-test_that("predict_B continuous conversion scales with SE", {
-  model <- .make_test_glow_B_model(method = "pvalue_method")
-  maf <- c(0.05, 0.1, 0.2)
-
-  # B = h * SE, so larger SE gives larger B
-  B_small_se <- predict_B(model, maf, target_trait = "continuous",
-                           target_SE = 0.1)
-  B_large_se <- predict_B(model, maf, target_trait = "continuous",
-                           target_SE = 1.0)
-
-  expect_true(all(B_large_se > B_small_se))
+test_that("p-value predictions use the target scale once for every candidate", {
+  maf <- c(.02, 0, .2)
+  cases <- c(.1, .3, .5)
+  for (id in 1:8) {
+    model <- .make_test_glow_B_model(id, method = "pvalue_method")
+    coefs <- coef(model$models$pvalue_method)
+    x <- maf[c(1, 3)]
+    transformed <- list(x, x * (1-x), log(x), log(x * (1-x)))[[(id-1) %% 4 + 1]]
+    v <- coefs[1] + coefs[2] * transformed
+    h <- numeric(3)
+    h[c(1, 3)] <- if (id <= 4) sqrt(abs(v)) else sqrt(exp(v))
+    expect_equal(predict_B(model, maf, "continuous", target_sd = 2.5), 2.5 * h)
+    expect_equal(predict_B(model, maf, "binary", target_case_prop = cases),
+                 h / sqrt(cases * (1 - cases)))
+  }
+  for (bad in list(NA_real_, Inf, NaN, "0.1", c(.2, NA, .3))) {
+    expect_error(predict_B(model, maf, "binary", target_case_prop = bad), "target_case_prop")
+  }
 })
 
+test_that("direct beta fits require compatible traits and stay in coefficient units", {
+  model <- .make_test_glow_B_model(method = "beta_method")
+  maf <- c(.1, .2)
+  expect_error(predict_B(model, maf, "continuous", target_sd = 2), "matching trait")
+  model$training_summary$trait_type <- model$training_data$trait <- "continuous"
+  expect_equal(predict_B(model, maf, "continuous", target_sd = 2), predict_B(model, maf))
+  expect_error(predict_B(model, maf, "binary", target_case_prop = .5), "matching trait")
+})
 
-# ========== predict_B: beta method ignores target params ==========
+test_that("raw p-value fits use their training method or an explicit legacy method", {
+  maf <- seq(.01, .4, length.out = 10)
+  model <- train_B_model("binary", maf, training_P = maf / 10, training_N = 1000,
+                         show_model_selection = FALSE, verbose = 0)
+  raw <- model$models$pvalue_method
+  expect_error(predict_B(raw, maf), "target_trait")
+  expect_error(predict_B(raw, maf, method = "beta_method"), "conflicts")
+  expected <- predict_B(model, maf, "continuous", target_sd = 3)
+  expect_equal(predict_B(raw, maf, "continuous", target_sd = 3), expected)
+  attr(raw, "B_method") <- NULL
+  expect_equal(predict_B(raw, maf, "continuous", target_sd = 3,
+                         method = "pvalue_method"), expected)
+})
 
-test_that("predict_B beta method ignores target_trait and related params", {
+test_that("reloading an older dual fit preserves either stored primary method", {
+  model <- .make_test_glow_B_model_both()
+  path <- tempfile(fileext = ".rds")
+  maf <- c(.05, .12)
+  for (key in c("beta_method", "pvalue_method")) {
+    model$comparison$method_selected <- key
+    save_B_model(model, path)
+    restored <- load_B_model(path)
+    expect_identical(restored$comparison$method_selected, key)
+    expect_identical(predict_B(restored, maf, "binary", target_case_prop = .2),
+                     predict_B(model, maf, "binary", target_case_prop = .2, method = key))
+  }
+})
+
+test_that("predict_B does not rescale binary beta coefficients", {
   model <- .make_test_glow_B_model(method = "beta_method")
   maf <- c(0.05, 0.1, 0.2)
 

@@ -47,9 +47,10 @@
 #' }
 #'
 #' The Nicolas A study is excluded because its variants overlap substantially with
-#' other included studies but report from a different analysis model. This validated
-#' 75-SNV dataset produces B estimates with R-squared = 0.50 using the beta method,
-#' and correlation > 0.9999 with the original reference formula.
+#' other included studies but report from a different analysis model.
+#' To compare the fitted curves on these data, use \code{method = "beta"}.
+#' Selection by \code{LOOCV_MSE} scores held-out effect magnitudes.
+#' Selecting by in-sample \code{R2} can produce a different curve.
 #'
 #' Provenance: prepared from the curated 75-SNV ALS set; the raw input
 #' \code{inst/extdata/ALS-known-SNPs-raw.xlsx} ships with the package.

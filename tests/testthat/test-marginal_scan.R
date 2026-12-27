@@ -478,3 +478,14 @@ test_that("marginal_scan runs SPA with an intercept-only null model and with one
   s1 <- suppressWarnings(marginal_scan(agds, nm1, use_SPA = FALSE, verbose = 0))
   expect_equal(r1$pvalue, s1$pvalue)       # the standard columns do not depend on use_SPA
 })
+
+test_that("minor score fields identify the counted allele and both scales", {
+  r <- .minor_score_fields(c("A", "A"), c("G", "G"), c(TRUE, FALSE),
+                           c(.2, .5), c(1, -2), NULL, .9)
+  expect_equal(r$counted, c("G", "A"))
+  expect_equal(r$other, c("A", "G"))
+  expect_true(all(is.na(r$P_SPA_cal)))
+  expect_equal(r$P_standard_cal, 2 * pnorm(-abs(c(.9, -1.8))))
+  expect_error(.minor_score_fields("A", "T", NA, .5, 1, NULL, 1), "biallelic")
+  expect_error(.minor_score_fields("A", ".", FALSE, .5, 1, NULL, 1), "biallelic")
+})

@@ -42,18 +42,27 @@ test_that(".compute_chi2_from_pvalue handles -log10 transformed p-values", {
 })
 
 
-test_that(".compute_chi2_from_pvalue uses approximation for extreme p-values", {
-  # Test extremely small p-values where approximation is used (p_mlog10 > 324)
-  # The code uses exact qchisq for p_mlog10 <= 324, approximation for > 324
-  p_mlog10_extreme <- c(325, 350, 400)
+test_that("log probabilities retain the chi-square tail at the underflow boundary", {
+  mlog <- c(320, 323.5, 324)
+  chi2 <- .compute_chi2_from_pvalue(p_mlog10 = mlog)
+  expect_true(all(is.finite(chi2)))
+  expect_equal(pchisq(chi2, 1, lower.tail = FALSE, log.p = TRUE),
+               -mlog * log(10), tolerance = 1e-10)
+})
+
+test_that(".compute_chi2_from_pvalue keeps the chi-square tail for p-values beyond 1e-324", {
+  # A p-value below about 1e-308 cannot be held as a number, but its logarithm can.
+  p_mlog10_extreme <- c(324, 325, 350, 400, 1000, 1e5)
 
   chi2 <- GLOWr:::.compute_chi2_from_pvalue(p_mlog10 = p_mlog10_extreme)
 
-  # Expected values using approximation: chi2 ≈ 2 * ln(10) * p_mlog10
-  chi2_expected <- 2 * log(10) * p_mlog10_extreme
+  # The statistic has the requested tail area on the log scale
+  expect_equal(pchisq(chi2, 1, lower.tail = FALSE, log.p = TRUE),
+               -p_mlog10_extreme * log(10), tolerance = 1e-10)
 
-  # Should match the approximation
-  expect_equal(chi2, chi2_expected, tolerance = 1e-10)
+  # No jump at 324: one more unit of -log10(p) adds about 2 * ln(10) = 4.6 to the statistic.
+  # (The leading-term approximation used above 324 through GLOWr 0.3.8 added 12.4 there.)
+  expect_equal(chi2[2] - chi2[1], 2 * log(10), tolerance = 1e-3)
 })
 
 
@@ -298,7 +307,7 @@ test_that("get_B with training_P_mlog10 works for continuous traits", {
   training_N <- rep(10000, n)
 
   target_MAF <- runif(10, 0.001, 0.3)
-  target_SE <- rep(0.1, 10)  # Continuous trait needs SE
+  target_sd <- 0.1  # Sample SD of the target phenotype
 
   B <- get_B(
     training_trait = "continuous",
@@ -307,7 +316,7 @@ test_that("get_B with training_P_mlog10 works for continuous traits", {
     training_N = training_N,
     target_trait = "continuous",
     target_MAF = target_MAF,
-    target_SE = target_SE,
+    target_sd = target_sd,
     method = "pvalue",
     verbose = 0
   )
@@ -498,7 +507,9 @@ test_that("get_B produces sensible B estimates across p-value ranges", {
   # Test that B estimates are sensible across different p-value magnitudes
   set.seed(123)
   n <- 30
-  training_MAF <- rep(0.01, n)  # Fixed MAF for comparison
+  # A constant MAF cannot identify a slope. Give all three groups the
+  # same range of frequencies so only the p-values differ between groups.
+  training_MAF <- rep(seq(.005, .015, length.out = 10), 3)
 
   # Three groups with different p-value magnitudes
   training_P_mlog10 <- c(
@@ -528,8 +539,22 @@ test_that("get_B produces sensible B estimates across p-value ranges", {
   expect_true(is.finite(B))
   expect_true(B > 0)
 
-  # More significant p-values should generally lead to larger B estimates
-  # (though model fitting may smooth this relationship)
-  # Just check that result is reasonable
-  expect_true(B < 10)  # Sanity check
+  # With the same MAF grid and N, multiplying every squared response
+  # by a constant should scale the prediction by its square root.
+  profile <- seq(.95, 1.05, length.out = 10)
+  by_group <- vapply(split(seq_len(n), training_P_mlog10), function(i) {
+    z2 <- qchisq(10^(-training_P_mlog10[i]), 1, lower.tail = FALSE)
+    get_B("binary", training_MAF[i], training_P = pchisq(profile * z2, 1, lower.tail = FALSE),
+          training_N = training_N[i], target_trait = "binary", target_MAF = target_MAF,
+          target_case_prop = target_case_prop, method = "pvalue",
+          show_model_selection = FALSE, verbose = 0)
+  }, numeric(1))
+  z <- sqrt(qchisq(10^(-as.numeric(names(by_group))), 1, lower.tail = FALSE))
+  expect_true(all(diff(by_group) > 0))
+  expect_equal(unname(by_group / by_group[1]), z / z[1], tolerance = 1e-10)
+
+  # All eight default fits lose rank when the MAF is constant.
+  expect_error(train_B_model("binary", rep(.01, n), training_P_mlog10 = training_P_mlog10,
+                             training_N = training_N, show_model_selection = FALSE),
+               "finite LOOCV_MSE")
 })

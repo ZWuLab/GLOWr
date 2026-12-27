@@ -12,7 +12,7 @@ get_B_advanced(
   target_SE = NULL,
   target_case_prop = NULL,
   method = "both",
-  selection_criterion = "R2",
+  selection_criterion = "LOOCV_MSE",
   custom_models = NULL,
   outlier_method = "both",
   outlier_action = "flag",
@@ -22,14 +22,16 @@ get_B_advanced(
   show_diagnostics = FALSE,
   show_outlier_details = FALSE,
   return_full = TRUE,
-  verbose = 2
+  verbose = 2,
+  target_sd = NULL
 )
 }
 \arguments{
 \item{training_data}{Either:
 \itemize{
 \item A data.frame with columns: MAF, BETA or (P/P_mlog10, N), and optionally rsID, CHR, POS.
-P_mlog10 represents -log10(p-value) and is preferred for extreme p-values.
+P_mlog10 represents -log10(p-value). When both columns are supplied,
+the wrapper fills missing or unusable P_mlog10 entries from P.
 \item An object of class \code{glow_training_data} from \code{\link{prepare_B_training_data}}
 }}
 
@@ -43,8 +45,7 @@ effect sizes. Values should be in (0, 1)}
 \item{target_trait}{Character string specifying target trait type:
 "binary" or "continuous". If NULL (default), uses \code{training_trait}}
 
-\item{target_SE}{Numeric value or vector of standard errors for target data.
-Required when target_trait == "continuous" and p-value method is used}
+\item{target_SE}{Deprecated alias for \code{target_sd}.}
 
 \item{target_case_prop}{Numeric value or vector specifying the proportion of
 cases in target case-control study. Required when target_trait == "binary"
@@ -52,15 +53,15 @@ and p-value method is used}
 
 \item{method}{Character string specifying which method(s) to use:
 \itemize{
-\item "auto" (default): Automatic selection based on available data
+\item "auto": Fit available methods and prefer p-values with sample sizes
 \item "beta": Direct beta method only
 \item "pvalue": P-value/Z-score method only
-\item "both": Run both methods for comparison
+\item "both" (default): As for "auto", retain both fits when available
 }}
 
-\item{selection_criterion}{Character string specifying model selection
-criterion: "R2" (default), "adj_R2", or "CV_R2" (cross-validation).
-When \code{cross_validation = TRUE}, this is automatically set to "CV_R2"}
+\item{selection_criterion}{Within-method criterion. The default
+\code{"LOOCV_MSE"} scores held-out magnitudes. See
+\code{\link{select_best_model}} for the R-squared criteria.}
 
 \item{custom_models}{Optional list of custom model formulas to include in
 candidate model set. Each element should be a formula object}
@@ -79,9 +80,8 @@ Cook's D > cook_threshold/n}
 \item{biological_rules}{Optional list of custom rules for biological outlier
 detection. Default uses common variants (MAF > 0.05) with large effects (|effect| > 10)}
 
-\item{cross_validation}{Logical. If TRUE, enables leave-one-out cross-validation
-(LOOCV) for model selection and automatically sets \code{selection_criterion = "CV_R2"}.
-Note: Currently implements LOOCV only; k-fold CV support is planned for a future release}
+\item{cross_validation}{If TRUE, use \code{"LOOCV_MSE"} regardless of
+\code{selection_criterion}. Otherwise follow \code{selection_criterion}.}
 
 \item{show_diagnostics}{Logical. If TRUE, automatically displays diagnostic
 plots after estimation (default: FALSE)}
@@ -94,6 +94,9 @@ information (default: FALSE)}
 
 \item{verbose}{Integer controlling verbosity: 0=silent, 1=warnings,
 2=detailed progress (default), 3=debug output}
+
+\item{target_sd}{Supply this argument by name. Positive finite scalar giving the sample SD of the target
+phenotype. Required for continuous targets with the p-value method.}
 }
 \value{
 If \code{return_full = FALSE}: Numeric vector of predicted effect
@@ -111,66 +114,13 @@ integration. This function is designed for users who need fine-grained
 control over the estimation process.
 }
 \details{
-\strong{Advanced Features:}
-
-This function provides:
-\itemize{
-\item Full control over estimation method selection
-\item Customizable model selection criteria (R2, adj_R2, CV_R2)
-\item Cross-validation for robust model selection
-\item Flexible outlier detection and handling
-\item Automatic diagnostic display
-\item Method comparison when both methods applicable
-\item Custom model specification
+As in \code{\link{get_B}}, the p-value prediction is primary when
+available. For a direct beta prediction the training coefficients must
+use the target trait type and units. To reproduce selection on the fitted
+response scale, use \code{selection_criterion = "CV_R2"} with
+\code{cross_validation = FALSE}. The standard fits and validation scores
+take linear time in the number of training variants.
 }
-
-\strong{Cross-Validation:}
-
-When \code{cross_validation = TRUE}:
-\itemize{
-\item Performs leave-one-out cross-validation (LOOCV)
-\item Automatically sets \code{selection_criterion = "CV_R2"}
-\item Provides more robust model selection for small samples
-\item Increases computation time by factor of n_train
-\item Note: K-fold CV support is planned for a future release
-}
-
-\strong{Diagnostic Integration:}
-
-When \code{show_diagnostics = TRUE}:
-\itemize{
-\item Displays 2x2 dashboard of diagnostic plots
-\item Shows model fit, residuals, and method comparison
-\item Automatically called after estimation completes
-}
-
-When \code{show_outlier_details = TRUE}:
-\itemize{
-\item Prints detailed information about detected outliers
-\item Shows Cook's distance values
-\item Reports biological rule violations
-}
-
-\strong{When to Use:}
-
-Use this function when:
-\itemize{
-\item You need full control over estimation parameters
-\item You want to compare different methods
-\item You need cross-validation for small samples
-\item You want comprehensive diagnostics
-\item You're developing or validating methods
-}
-
-For simpler use cases, use \code{\link{get_B_auto}}.
-}
-\section{Computational Complexity}{
-
-O(k * 8 * n_train + n_test) where k = n_train for LOOCV (1 if no CV),
-n_train = number of training variants, n_test = number of target variants.
-LOOCV evaluates all 8 candidate models n_train times.
-}
-
 \examples{
 \dontrun{
 # Example 1: Advanced estimation with cross-validation
@@ -211,14 +161,14 @@ result <- get_B_advanced(
   training_data = my_data,
   training_trait = "continuous",
   target_MAF = target_mafs,
-  target_SE = 0.1,
+  target_sd = 0.1,
   custom_models = custom_formulas,
   selection_criterion = "adj_R2",  # Prefer simpler models
   return_full = TRUE
 )
 
 # Example 4: Compare all selection criteria
-criteria <- c("R2", "adj_R2", "CV_R2")
+criteria <- c("LOOCV_MSE", "R2", "adj_R2", "CV_R2")
 results <- lapply(criteria, function(crit) {
   get_B_advanced(
     training_data = my_data,

@@ -134,7 +134,7 @@ test_that("get_B_auto auto-detects trait type from glow_training_data", {
   result <- get_B_auto(
     training_data = prepared_data,
     target_MAF = target_mafs,
-    target_SE = 0.1,
+    target_sd = 0.1,
     verbose = 0
   )
 
@@ -226,7 +226,7 @@ test_that("get_B_auto handles cross-trait estimation", {
 })
 
 
-test_that("get_B_auto handles scalar target_SE and target_case_prop", {
+test_that("get_B_auto handles scalar target_sd and target_case_prop", {
 
   # Create test data
   training_df <- .create_test_training_data(n = 30, include_beta = FALSE, include_pvalue = TRUE)
@@ -244,12 +244,12 @@ test_that("get_B_auto handles scalar target_SE and target_case_prop", {
   expect_type(result1, "double")
   expect_length(result1, length(target_mafs))
 
-  # Test with scalar target_SE
+  # Test with scalar target_sd
   result2 <- get_B_auto(
     training_data = training_df,
     training_trait = "continuous",
     target_MAF = target_mafs,
-    target_SE = 0.05,  # Single value
+    target_sd = 0.05,  # Single value
     verbose = 0
   )
 
@@ -309,8 +309,7 @@ test_that("get_B_advanced cross-validation works", {
   )
 
   # Check that CV criterion was used (LOOCV), nested under $model
-  # Note: "CV" is deprecated and converted to "CV_R2" internally
-  expect_equal(result$model$selection_criterion, "CV_R2")
+  expect_equal(result$model$selection_criterion, "LOOCV_MSE")
   expect_type(result$B, "double")
   expect_length(result$B, length(target_mafs))
 })
@@ -569,7 +568,7 @@ test_that("get_B_auto produces same results as get_B", {
     target_trait = "binary",
     target_MAF = target_mafs,
     method = "auto",
-    selection_criterion = "R2",
+    selection_criterion = "LOOCV_MSE",
     outlier_method = "both",
     outlier_action = "flag",
     return_full = FALSE,
@@ -736,7 +735,7 @@ test_that("Full workflow: prepare_B_training_data -> get_B_auto", {
   result <- get_B_auto(
     training_data = prepared,
     target_MAF = seq(0.05, 0.3, by = 0.05),
-    target_SE = 0.1,
+    target_sd = 0.1,
     verbose = 0
   )
 
@@ -775,5 +774,39 @@ test_that("Full workflow: prepare_B_training_data -> get_B_advanced", {
 
   expect_s3_class(result, "glow_B_estimate")
   expect_equal(result$model$method_used, "both")
-  expect_equal(result$model$selection_criterion, "CV_R2")  # LOOCV (CV -> CV_R2)
+  expect_equal(result$model$selection_criterion, "LOOCV_MSE")
+})
+
+
+test_that("wrappers require target scaling even if beta coefficients are available", {
+  data <- .create_test_training_data()
+  for (wrapper in list(get_B_auto, get_B_advanced)) {
+    expect_error(wrapper(data, .1, "continuous", verbose = 0), "target_sd")
+    expect_error(wrapper(data, .1, "binary", verbose = 0), "target_case_prop")
+    expect_warning(old <- wrapper(data, .1, "continuous", target_SE = 3, verbose = 0),
+                   "deprecated")
+    current <- wrapper(data, .1, "continuous", target_sd = 3, verbose = 0)
+    if (inherits(current, "glow_B_estimate")) {
+      expect_equal(old$B, current$B)
+      expect_equal(current$B, current$B_pvalue_method)
+    } else {
+      expect_equal(old, current)
+    }
+  }
+})
+
+test_that("blank or partial log p-value columns do not hide usable P and N", {
+  maf <- seq(.01, .44, length.out = 12)
+  data <- data.frame(MAF = maf, P = maf / 20, BETA = sin(maf), N = 1000)
+  expected <- get_B("binary", maf, training_P = data$P, training_N = data$N,
+                    target_trait = "binary", target_MAF = .1, target_case_prop = .3,
+                    show_model_selection = FALSE, verbose = 0)
+  for (logged in list(rep(NA, 12), c(-log10(data$P[1:2]), rep(NA, 10)))) {
+    data$P_mlog10 <- logged
+    expect_equal(get_B_auto(data, .1, "binary", target_case_prop = .3, verbose = 0),
+                 expected, tolerance = 1e-10)
+    result <- get_B_advanced(data, .1, "binary", target_case_prop = .3, verbose = 0)
+    expect_identical(result$model$comparison$method_selected, "pvalue_method")
+    expect_equal(result$B, expected, tolerance = 1e-10)
+  }
 })

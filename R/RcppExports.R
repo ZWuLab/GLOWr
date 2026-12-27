@@ -26,3 +26,7 @@ compute_GHG_cpp <- function(G, Hhalf) {
     .Call(`_GLOWr_compute_GHG_cpp`, G, Hhalf)
 }
 
+.fisher_hermite_cpp <- function(mu, scale, order, nodes, weights) {
+    .Call(`_GLOWr_fisher_hermite_cpp`, mu, scale, order, nodes, weights)
+}
+

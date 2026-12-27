@@ -19,7 +19,7 @@
 #   .plot_method_comparison_simple() - Simple method comparison (1 panel)
 #   .plot_all_models()              - All 8 candidate models visualization
 #   .generate_diagnostic_summary()  - Text summary generator
-#   .plot_model_comparison_table()  - Bar chart of model R2 values
+#   .plot_model_comparison_table()  - Bar chart of within-method scores
 #   .extract_b_model()              - Extract glow_B_model from either class
 
 #################### QUALITY CONTROL THRESHOLDS ####################
@@ -129,12 +129,7 @@ plot.glow_B_estimate <- function(x, type = "all", which_method = "primary", ...)
 
   # Determine which model to use (using nested glow_B_model)
   if (which_method == "primary") {
-    method_used <- x$model$method_used
-    if (method_used == "both" && !is.null(x$model$comparison$method_selected)) {
-      which_method <- sub("_method$", "", x$model$comparison$method_selected)
-    } else {
-      which_method <- if (method_used == "pvalue_method") "pvalue" else "beta"
-    }
+    which_method <- sub("_method$", "", .B_primary_method(x$model))
   }
 
   if (!which_method %in% c("beta", "pvalue")) {
@@ -248,12 +243,7 @@ plot.glow_B_model <- function(x, type = "all", which_method = "primary", ...) {
 
   # Determine which model to use
   if (which_method == "primary") {
-    method_used <- x$method_used
-    which_method <- if (method_used == "pvalue_method") "pvalue" else "beta"
-    # If "both", use the selected method
-    if (method_used == "both" && !is.null(x$comparison$method_selected)) {
-      which_method <- sub("_method$", "", x$comparison$method_selected)
-    }
+    which_method <- sub("_method$", "", .B_primary_method(x))
   }
 
   if (!which_method %in% c("beta", "pvalue")) {
@@ -314,7 +304,10 @@ plot.glow_B_model <- function(x, type = "all", which_method = "primary", ...) {
 #' \itemize{
 #'   \item model_fit: List with R^2, adj_R2, formula for each method
 #'   \item residual_stats: Summary of residuals (mean, SD, range, normality test)
-#'   \item outliers: Indices and details of potential outliers
+#'   \item outliers: Indices and details of potential outliers. The indices
+#'     count the rows that entered the primary fit, in order. They differ from
+#'     the row numbers of the training table in \code{model$outliers} when
+#'     training left rows out.
 #'   \item method_comparison: Comparison metrics if both methods used
 #'   \item qc_flags: Quality control warnings and recommendations
 #'   \item summary_text: Human-readable summary
@@ -334,7 +327,7 @@ plot.glow_B_model <- function(x, type = "all", which_method = "primary", ...) {
 #' Uses Cook's distance to identify influential observations that may affect
 #' model fit. Threshold is typically 4/n where n is sample size.
 #'
-#' \strong{Method Comparison (if both methods used):}
+#' \strong{Method Comparison (if both methods gave predictions for the same trait type):}
 #' \itemize{
 #'   \item Correlation between methods
 #'   \item RMSE (root mean squared error)
@@ -435,21 +428,18 @@ get_B_diagnostics <- function(B_result,
 
   # ========== Residual Statistics ==========
 
-  # Choose primary model for residual analysis
-  primary_model <- if (!is.null(b_model$models$beta_method)) {
-    b_model$models$beta_method
-  } else {
-    b_model$models$pvalue_method
-  }
+  # Residuals, Cook's distances, and quality flags follow the saved method.
+  primary <- .B_primary_method(b_model)
+  primary_model <- b_model$models[[primary]]
 
   if (!is.null(primary_model)) {
     resids <- residuals(primary_model)
 
     # Shapiro-Wilk test for normality (if n <= 5000)
-    shapiro_test_result <- if (length(resids) <= 5000) {
+    shapiro_test_result <- if (length(resids) <= 5000 && diff(range(resids)) > 0) {
       shapiro.test(resids)
     } else {
-      list(p.value = NA, method = "Sample too large for Shapiro-Wilk test")
+      list(p.value = NA, method = "Sample too large or constant residuals")
     }
 
     diagnostics$residual_stats <- list(
@@ -507,7 +497,7 @@ get_B_diagnostics <- function(B_result,
     diagnostics$method_comparison <- pred_comp
 
     # Flag large method disagreement
-    if (pred_comp$correlation < QC_CORRELATION_THRESHOLD) {
+    if (is.finite(pred_comp$correlation) && pred_comp$correlation < QC_CORRELATION_THRESHOLD) {
       diagnostics$qc_flags <- c(diagnostics$qc_flags,
                                 sprintf("Low correlation between methods: %.3f",
                                        pred_comp$correlation))
@@ -522,13 +512,7 @@ get_B_diagnostics <- function(B_result,
   # ========== QC Flags ==========
 
   # Check R^2 for primary model
-  primary_r2 <- if (!is.null(diagnostics$model_fit$beta)) {
-    diagnostics$model_fit$beta$R2
-  } else if (!is.null(diagnostics$model_fit$pvalue)) {
-    diagnostics$model_fit$pvalue$R2
-  } else {
-    NA
-  }
+  primary_r2 <- diagnostics$model_fit[[sub("_method$", "", primary)]]$R2
 
   if (!is.na(primary_r2)) {
     if (primary_r2 < QC_R2_LOW_THRESHOLD) {
@@ -567,17 +551,17 @@ get_B_diagnostics <- function(B_result,
 #' Compare All Candidate Models for B Estimation
 #'
 #' @description
-#' Fits and compares all 8 candidate regression models for B estimation,
-#' returning a summary table with fit statistics. This helps users understand
-#' which transformations best capture the MAF-effect size relationship.
+#' Display the fitted curves and their scores, grouped by estimation method.
+#' The marks identify the curves selected during training.
 #'
 #' @param B_result Object of class \code{"glow_B_estimate"} (from
 #'   \code{\link{get_B}} with \code{return_full = TRUE}) or
 #'   \code{"glow_B_model"} (from \code{\link{train_B_model}}).
 #' @param which_method Character string specifying which method to analyze:
 #'   "beta", "pvalue", or "both" (default)
-#' @param criterion Character string specifying selection criterion to highlight:
-#'   "R2" (default), "adj_R2", or "CV_R2"
+#' @param criterion Score for ordering curves within each method. NULL uses
+#'   the saved criterion. Alternatively specify \code{"LOOCV_MSE"},
+#'   \code{"R2"}, \code{"adj_R2"}, or \code{"CV_R2"}.
 #' @param plot Logical. If TRUE (default), creates a visualization comparing models
 #' @param verbose Integer. Verbosity level: 0=silent, 1=warnings (default),
 #'   2=info messages
@@ -589,37 +573,17 @@ get_B_diagnostics <- function(B_result,
 #'   \item R2: R-squared value
 #'   \item adj_R2: Adjusted R-squared
 #'   \item CV_R2: Cross-validated R-squared (if requested)
-#'   \item is_best: Logical indicating if this is the selected model (by criterion)
+#'   \item LOOCV_MSE: Mean squared error of held-out magnitudes, or NA for
+#'     an old model without that score
+#'   \item is_best: Logical indicating the curve selected during training
 #'   \item method: Which estimation method ("beta_method" or "pvalue_method")
 #' }
 #'
 #' @details
-#' The function fits all 8 candidate models:
-#' \enumerate{
-#'   \item Y ~ X
-#'   \item Y ~ f(X) where f(X) = X(1-X)
-#'   \item Y ~ log(X)
-#'   \item Y ~ log(f(X))
-#'   \item log(Y) ~ X
-#'   \item log(Y) ~ f(X)
-#'   \item log(Y) ~ log(X)
-#'   \item log(Y) ~ log(f(X))
-#' }
-#'
-#' For the beta method, Y = BETA^2. For the p-value method, Y = h^2.
-#'
-#' \strong{Model Selection Criteria:}
-#' \itemize{
-#'   \item \strong{R^2:} Proportion of variance explained. Higher is better.
-#'     Preferred when sample size is large (>100).
-#'   \item \strong{Adjusted R^2:} R^2 adjusted for number of predictors. Higher is better.
-#'     Balances fit and parsimony. Good for small-medium samples.
-#'   \item \strong{CV_R2:} Cross-validated R^2. Higher is better.
-#'     Most robust against overfitting. Recommended for small samples.
-#' }
-#'
-#' @section Computational Complexity:
-#' O(8 * n) where n is the number of training variants
+#' The table uses stored results without refitting. Within a method, smaller
+#' \code{LOOCV_MSE} means less error on the common magnitude scale. The
+#' beta and p-value methods have different targets and separate rankings.
+#' Each R-squared diagnostic refers to the response scale of its own fit.
 #'
 #' @examples
 #' \dontrun{
@@ -637,11 +601,8 @@ get_B_diagnostics <- function(B_result,
 #'   return_full = TRUE
 #' )
 #'
-#' # Compare all models
-#' model_comparison <- compare_B_models(result, criterion = "R2", plot = TRUE)
-#'
-#' # View results sorted by R^2
-#' model_comparison[order(-model_comparison$R2), ]
+#' # View each method's candidates in order of increasing prediction error
+#' compare_B_models(result, criterion = "LOOCV_MSE", plot = TRUE)
 #'
 #' # Also works with glow_B_model directly
 #' b_model <- train_B_model(...)
@@ -657,7 +618,7 @@ get_B_diagnostics <- function(B_result,
 #' @export
 compare_B_models <- function(B_result,
                               which_method = "both",
-                              criterion = "R2",
+                              criterion = NULL,
                               plot = TRUE,
                               verbose = 1) {
 
@@ -669,7 +630,9 @@ compare_B_models <- function(B_result,
     stop("which_method must be one of: ", paste(valid_methods, collapse = ", "))
   }
 
-  valid_criteria <- c("R2", "adj_R2", "CV_R2")
+  if (is.null(criterion)) criterion <- b_model$selection_criterion
+  if (is.null(criterion)) criterion <- "R2"
+  valid_criteria <- c("LOOCV_MSE", "R2", "adj_R2", "CV_R2")
   if (!criterion %in% valid_criteria) {
     stop("criterion must be one of: ", paste(valid_criteria, collapse = ", "))
   }
@@ -691,28 +654,7 @@ compare_B_models <- function(B_result,
     stop("No models available for comparison")
   }
 
-  # Check if training data is available
-  if (is.null(b_model$training_data)) {
-    stop("Training data not available in B_result object. ",
-         "Ensure get_B() was run with return_full = TRUE and ",
-         "is from a recent version that stores training data.")
-  }
-
-  # Extract training data
-  training_MAF <- b_model$training_data$MAF
-  training_trait <- b_model$training_data$trait
-
-  # Initialize results data frame
-  results <- data.frame(
-    model_name = character(),
-    formula = character(),
-    R2 = numeric(),
-    adj_R2 = numeric(),
-    CV_R2 = numeric(),
-    is_best = logical(),
-    method = character(),
-    stringsAsFactors = FALSE
-  )
+  results <- data.frame()
 
   # ========== Extract pre-computed results from all_models_info ==========
 
@@ -733,22 +675,14 @@ compare_B_models <- function(B_result,
     # Extract the summary table which already contains all model statistics
     method_table <- method_info$summary_table
 
-    # Add method column
+    # Old models lack a magnitude score. Never change their stored winner.
+    if (is.null(method_table$LOOCV_MSE)) method_table$LOOCV_MSE <- NA_real_
     method_table$method <- method_name
-
-    # Append to results
-    results <- rbind(results, method_table)
+    score <- method_table[[criterion]]
+    ranked <- order(score, decreasing = criterion != "LOOCV_MSE", na.last = TRUE)
+    results <- rbind(results, method_table[ranked, ])
   }
-
-  # Sort by criterion (all criteria: higher is better)
-  if (criterion == "R2") {
-    results <- results[order(-results$R2), ]
-  } else if (criterion == "adj_R2") {
-    results <- results[order(-results$adj_R2), ]
-  } else if (criterion == "CV_R2") {
-    # Handle NAs by putting them last
-    results <- results[order(-ifelse(is.na(results$CV_R2), -Inf, results$CV_R2)), ]
-  }
+  rownames(results) <- NULL
 
   # Plot if requested
   if (plot && nrow(results) > 0) {
@@ -826,7 +760,7 @@ compare_B_models <- function(B_result,
   lines(lowess(fitted(model), residuals(model)), col = "blue", lwd = 2)
 
   # Plot 4: Method comparison or Cook's distance
-  if (x$model$method_used == "both") {
+  if (!is.null(x$B_beta_method) && !is.null(x$B_pvalue_method)) {
     # Method comparison plot (uses B predictions from glow_B_estimate)
     .plot_method_comparison_simple(x)
   } else {
@@ -924,46 +858,25 @@ compare_B_models <- function(B_result,
   model_key <- paste0(which_method, "_method")
   model <- x$model$models[[model_key]]
 
-  # Extract data from model
+  # Keep MAF on the horizontal axis even for transformed and custom fits.
+  X_maf <- x$model$all_models_info[[model_key]]$training_data$X
   model_data <- model$model
-  Y <- model_data[[1]]
-  X_predictor <- model_data[[2]]
-
-  # Try to extract or reconstruct original X (MAF)
-  # Check if X is in the model data
-  if ("X" %in% names(model_data)) {
-    X_maf <- model_data$X
-  } else if ("fX" %in% names(model_data)) {
-    # f(X) = X(1-X), solve for X is complex
-    # Use fX values as-is for plotting
-    X_maf <- model_data$fX
-  } else if ("logX" %in% names(model_data)) {
-    X_maf <- exp(model_data$logX)
-  } else if ("logfX" %in% names(model_data)) {
-    X_maf <- exp(model_data$logfX)
-  } else {
-    # Fallback: use predictor as X
-    X_maf <- X_predictor
+  if (is.null(X_maf)) {
+    # Older models may store only the predictor in the model frame.
+    if ("X" %in% names(model_data)) {
+      X_maf <- model_data$X
+    } else if ("logX" %in% names(model_data)) {
+      X_maf <- exp(model_data$logX)
+    } else if (any(c("fX", "logfX") %in% names(model_data))) {
+      f <- if ("fX" %in% names(model_data)) model_data$fX else exp(model_data$logfX)
+      X_maf <- 2 * f / (1 + sqrt(pmax(0, 1 - 4 * f)))
+    } else {
+      stop("Training MAF is unavailable for this model.")
+    }
   }
-
-  # Check if Y was log-transformed
-  response_name <- names(model_data)[1]
-  y_is_log <- grepl("^logY", response_name)
-
-  # Get fitted values on transformed scale
-  fitted_values_on_model_scale <- fitted(model)
-
-  # Plot
-  if (y_is_log) {
-    # If Y was log-transformed, plot on log scale or back-transform
-    Y_plot <- Y  # Already log(Y)
-    fitted_plot <- fitted_values_on_model_scale
-    ylab <- expression(log(Y))
-  } else {
-    Y_plot <- Y
-    fitted_plot <- fitted_values_on_model_scale
-    ylab <- "Y (effect size measure)"
-  }
+  Y_plot <- model_data[[1L]]
+  fitted_plot <- fitted(model)
+  ylab <- names(model_data)[1L]
 
   # Order for plotting fitted line
   maf_order <- order(X_maf)
@@ -1030,8 +943,8 @@ compare_B_models <- function(B_result,
 #' @keywords internal
 #' @noRd
 .plot_method_comparison <- function(x, ...) {
-  if (x$model$method_used != "both") {
-    stop("Method comparison requires both methods to be run. Use method = 'both' in get_B()")
+  if (is.null(x$B_beta_method) || is.null(x$B_pvalue_method)) {
+    stop("Method comparison requires predictions in compatible units from both methods.")
   }
 
   # Save current par settings
@@ -1145,7 +1058,7 @@ compare_B_models <- function(B_result,
 
   # Determine which method to use
   if (which_method == "primary") {
-    which_method <- if (x$model$method_used == "pvalue_method") "pvalue" else "beta"
+    which_method <- sub("_method$", "", .B_primary_method(x$model))
   }
 
   # Check if the requested method has required data
@@ -1191,7 +1104,7 @@ compare_B_models <- function(B_result,
     x$model
   }
 
-  # Use compare_B_models to fit all models and create plot
+  # Use stored scores to create the plot
   tryCatch({
     model_comparison <- compare_B_models(
       B_result = compare_input,
@@ -1204,7 +1117,7 @@ compare_B_models <- function(B_result,
     # Only add title if a plot was actually created
     tryCatch({
       par("usr")  # This will error if no plot exists
-      title(sub = sprintf("All 8 candidate models compared using %s", criterion),
+      title(sub = sprintf("%d candidate models ordered by %s", nrow(model_comparison), criterion),
             cex.sub = 0.8, line = 4)
     }, error = function(e) {
       # No plot exists, skip title
@@ -1248,7 +1161,8 @@ compare_B_models <- function(B_result,
   lines <- c(lines, "========================================\n")
 
   # Method used
-  lines <- c(lines, sprintf("Method(s) used: %s\n", b_model$method_used))
+  lines <- c(lines, sprintf("Method(s) used: %s", b_model$method_used),
+             sprintf("Primary method: %s\n", .B_primary_method(b_model)))
 
   # Model fit statistics
   lines <- c(lines, "Model Fit Statistics:")
@@ -1358,38 +1272,31 @@ compare_B_models <- function(B_result,
   old_par <- par(no.readonly = TRUE)
   on.exit(par(old_par))
 
-  # Increase right margin to accommodate value labels
-  par(mar = c(5, 8, 4, 4))
-
-  # Bar plot of criterion values
-  if (criterion == "R2") {
-    values <- results$R2
-    xlab <- "R^2 (higher is better)"
-    colors <- ifelse(results$is_best, "darkgreen", "lightblue")
-  } else {
-    values <- results[[criterion]]
-    xlab <- paste(criterion, "(higher is better)")
-    colors <- ifelse(results$is_best, "darkgreen", "lightblue")
+  # Separate axes prevent comparisons of errors measured in different units.
+  methods <- unique(results$method)
+  par(mfrow = c(length(methods), 1L), mar = c(4, 9, 3, 2))
+  direction <- if (criterion == "LOOCV_MSE") "(lower is better)" else "(higher is better)"
+  for (key in methods) {
+    group <- results[results$method == key, ]
+    values <- group[[criterion]]
+    panel <- if (key == "beta_method") "Direct beta method" else "P-value method"
+    if (!any(is.finite(values))) {
+      plot.new()
+      title(main = panel)
+      text(0.5, 0.5, paste(criterion, "unavailable"))
+      next
+    }
+    limits <- range(c(0, values), finite = TRUE)
+    padding <- if (diff(limits) > 0) diff(limits) * 0.15 else 1
+    colors <- ifelse(group$is_best, "darkgreen", "lightblue")
+    bp <- barplot(values, names.arg = group$model_name, horiz = TRUE, las = 1,
+                  col = colors, xlab = paste(criterion, direction), main = panel,
+                  cex.names = 0.7, xlim = limits + c(-padding, padding))
+    text(x = ifelse(is.finite(values), values, 0), y = bp,
+         labels = sprintf("%.3g", values), pos = 4, cex = 0.7, xpd = TRUE)
+    legend("topright", legend = c("Selected Model", "Other Models"),
+           fill = c("darkgreen", "lightblue"), bty = "n", cex = 0.8)
   }
-
-  # Extend xlim to provide space for labels
-  max_val <- max(values, na.rm = TRUE)
-  xlim_range <- c(0, max_val * 1.15)  # Add 15% extra space for labels
-
-  # Create bar plot with extended x-axis
-  bp <- barplot(values, names.arg = results$model_name,
-                horiz = TRUE, las = 1, col = colors,
-                xlab = xlab, main = "Comparison of All Candidate Models",
-                cex.names = 0.7, xlim = xlim_range)
-
-  # Add value labels on bars (slightly offset from bar ends)
-  label_x <- values + max_val * 0.01  # Small offset from bar end
-  text(x = label_x, y = bp, labels = sprintf("%.3f", values),
-       pos = 4, cex = 0.7, xpd = TRUE)
-
-  # Place legend in upper-right corner to avoid overlapping with bars
-  legend("topright", legend = c("Selected Model", "Other Models"),
-         fill = c("darkgreen", "lightblue"), bty = "n", cex = 0.9)
 
   invisible(NULL)
 }

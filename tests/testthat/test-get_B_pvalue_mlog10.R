@@ -33,7 +33,7 @@ test_that("get_B handles P_mlog10 column correctly", {
     training_N = training_data$N,
     target_trait = "continuous",
     target_MAF = target_mafs,
-    target_SE = rep(0.05, length(target_mafs)),
+    target_sd = 0.05,
     method = "pvalue",
     verbose = 0
   )
@@ -53,7 +53,7 @@ test_that("get_B handles P_mlog10 column correctly", {
     training_N = training_moderate$N,
     target_trait = "continuous",
     target_MAF = target_mafs,
-    target_SE = rep(0.05, length(target_mafs)),
+    target_sd = 0.05,
     method = "pvalue",
     verbose = 0
   )
@@ -66,7 +66,7 @@ test_that("get_B handles P_mlog10 column correctly", {
     training_N = training_moderate$N,
     target_trait = "continuous",
     target_MAF = target_mafs,
-    target_SE = rep(0.05, length(target_mafs)),
+    target_sd = 0.05,
     method = "pvalue",
     verbose = 0
   )
@@ -85,7 +85,7 @@ test_that("get_B handles P_mlog10 column correctly", {
       training_N = training_data$N[moderate_idx],
       target_trait = "continuous",
       target_MAF = target_mafs,
-      target_SE = rep(0.05, length(target_mafs)),
+      target_sd = 0.05,
       method = "pvalue",
       verbose = 0
     ),
@@ -141,7 +141,7 @@ test_that("get_B_advanced wrapper handles P_mlog10 column", {
     training_data = training_df,
     training_trait = "continuous",
     target_MAF = target_mafs,
-    target_SE = 0.05,
+    target_sd = 0.05,
     method = "both",
     return_full = TRUE,
     verbose = 0
@@ -182,15 +182,15 @@ test_that(".compute_chi2_from_pvalue handles extreme p-values correctly", {
   expect_length(chi2_mlog10, length(p_mlog10))
   expect_true(all(chi2_mlog10 > 0))
 
-  # Test asymptotic approximation for extreme values
-  # For p_mlog10 > 300, chi2 ≈ 4.60517 * p_mlog10
+  # Extreme values: the statistic has the requested tail area on the log scale
   extreme_p_mlog10 <- c(350, 400, 500)
   chi2_extreme <- GLOWr:::.compute_chi2_from_pvalue(p_mlog10 = extreme_p_mlog10)
-  expected_chi2 <- 2 * log(10) * extreme_p_mlog10  # ≈ 4.60517 * p_mlog10
+  expect_equal(pchisq(chi2_extreme, 1, lower.tail = FALSE, log.p = TRUE),
+               -extreme_p_mlog10 * log(10), tolerance = 1e-10)
 
-  # Should be very close to the approximation
-  relative_diff <- abs(chi2_extreme - expected_chi2) / expected_chi2
-  expect_true(all(relative_diff < 1e-10))
+  # The leading term 2 * ln(10) * p_mlog10 lies above it, by less than 1 percent here
+  leading <- 2 * log(10) * extreme_p_mlog10
+  expect_true(all(chi2_extreme < leading & chi2_extreme > 0.99 * leading))
 
   # Test that results match for moderate values where both methods work
   p_moderate <- 1e-50

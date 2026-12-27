@@ -21,17 +21,15 @@
 #'
 #' @details
 #' \describe{
-#'   \item{\code{ld_threshold = 0.9}}{LD pruning removes one variant of every pair whose
-#'     absolute genotype correlation \eqn{|r|} exceeds 0.9 (the threshold is on \eqn{|r|},
-#'     not on \eqn{r^2}).}
+#'   \item{\code{ld_threshold = 1}}{Skip pairwise pruning. A smaller threshold
+#'     removes one member of pairs with absolute Pearson correlation above it.
+#'     The separate linear-dependence check defaults to TRUE.}
 #'   \item{\code{mac_threshold = 10L}}{Variants with cohort minor allele count strictly below
 #'     10 are collapsed into one unit; 0 disables collapsing.}
 #'   \item{\code{collapse_method = "mean"}}{The B and PI weights of a collapsed group are
 #'     aggregated by their mean. The genotypes of the group are always summed.}
 #' }
-#' These are the settings of the methods paper (Zhang, Liu, Landers and Wu, 2026): its
-#' simulations excluded variants with MAC below 10 and pairs with \eqn{|r|} above 0.9, and
-#' its UK Biobank analysis collapsed variants with MAC below 10.
+#' The simulations in Zhang et al. (2026) used a threshold of 0.9.
 #'
 #' @return A named list with elements \code{ld_threshold} (numeric), \code{mac_threshold}
 #'   (integer) and \code{collapse_method} (character).
@@ -49,5 +47,5 @@
 #'   \code{\link{collapse_rare_variants}}
 #' @export
 glow_preprocessing_defaults <- function() {
-  list(ld_threshold = 0.9, mac_threshold = 10L, collapse_method = "mean")
+  list(ld_threshold = 1, mac_threshold = 10L, collapse_method = "mean")
 }

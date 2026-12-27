@@ -70,6 +70,9 @@ same either way.}
 \value{
 A \code{glow_variant_set} S3 object, or NULL if the region
 has fewer than \code{filter_spec$min_variants} qualifying variants.
+The logical vector \code{biallelic} indicates which columns of
+\code{G} have exactly two alleles in the GDS record. For diploid
+biallelic variants, \code{G} gives the imputed REF dosage.
 }
 \description{
 Reads genotype data from a GDS/aGDS file, applies QC, variant type,

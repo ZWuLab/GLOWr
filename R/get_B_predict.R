@@ -9,94 +9,64 @@
 #
 # INTERNAL HELPERS:
 #   .predict_B_from_lm() - Core prediction + back-transformation from lm
-#   .convert_h2_to_B()   - Convert h (sqrt of h-squared) predictions to B values
+#   .B_resolve_fit()     - The fit that predictions use and its training trait
+#   .check_beta_trait()  - A direct beta fit serves only its own trait type
+#   .B_primary_method()  - Read the method selected when the model was trained
+#   .B_target_sd()       - Resolve the deprecated target_SE argument
+#   .convert_h_to_B()    - Scale the standardized magnitude for the target
 
 #################### EXPORTED MAIN FUNCTIONS ####################
 
 #' Predict B Values from a Trained Model
 #'
 #' @description
-#' Applies a trained B estimation model to new MAF values without re-training.
-#' This enables the "train once, predict many times" workflow needed by the
-#' GLOW testing integration pipeline.
+#' Predict allelic effect magnitudes at new minor allele frequencies (MAFs).
+#' A direct beta fit gives magnitudes in the units of its training coefficients.
+#' A p-value fit gives standardized magnitudes that require target study data.
 #'
-#' For models trained via the beta method, the function predicts BETA^2 from
-#' MAF and back-transforms to B = sqrt(BETA^2).
+#' @param model A \code{glow_B_model} from \code{\link{train_B_model}}, or a
+#'   fitted \code{lm} with a \code{model_id} attribute. See Details for older
+#'   fits and raw \code{lm} objects.
+#' @param target_MAF Numeric vector of target frequencies. Values above 0.5
+#'   are folded with a warning. Zero MAF gives zero effect.
+#' @param target_trait \code{"binary"} or \code{"continuous"}. Required for
+#'   p-value predictions at positive MAF. For direct beta, omitting this
+#'   argument assumes the training trait type.
+#' @param target_sd Supply this argument by name. Positive finite scalar giving the sample SD of the target
+#'   phenotype. Required for continuous targets with the p-value method.
+#'   Use 1 for a phenotype standardized to unit sample variance.
+#' @param target_case_prop Proportion of cases in the target study, in (0, 1).
+#'   Required for binary targets with the p-value method. Supply one value
+#'   or a vector aligned with \code{target_MAF}, including zero MAFs.
+#' @param method \code{"auto"} uses the stored primary method.
+#'   \code{"beta_method"} or \code{"pvalue_method"} selects a specific fit.
+#' @param target_SE Deprecated alias for \code{target_sd}. The value must
+#'   be the phenotype SD. A coefficient standard error is inappropriate.
 #'
-#' For models trained via the p-value method, the function predicts h-squared
-#' from MAF and converts to B using trait-specific formulas:
-#' \itemize{
-#'   \item Continuous traits: \eqn{B = \sqrt{h^2} \times SE}
-#'   \item Binary traits: \eqn{B = \sqrt{h^2} / \sqrt{p_0 (1 - p_0)}}
-#'     where \eqn{p_0} is the case proportion
-#' }
-#'
-#' @param model A \code{glow_B_model} object (from \code{\link{train_B_model}}),
-#'   or a raw \code{lm} object with a \code{model_id} attribute indicating
-#'   which of the 8 candidate models it represents. For \code{glow_B_model}
-#'   objects, the function extracts the appropriate lm model based on the
-#'   \code{method} parameter.
-#' @param target_MAF Numeric vector of MAF values to predict B for. Values
-#'   should be in \code{[0, 0.5]}. Values > 0.5 are automatically folded to
-#'   \code{1 - MAF} with a warning. MAF = 0 returns B = 0.
-#' @param target_trait Character string or NULL (default NULL). Required when
-#'   using a p-value method model: \code{"binary"} or \code{"continuous"}.
-#'   Ignored for beta method models.
-#' @param target_SE Numeric scalar or vector of standard errors for the target
-#'   data. Required for p-value method with continuous traits. If scalar,
-#'   recycled to match length of \code{target_MAF}. If vector, must have
-#'   same length as \code{target_MAF}.
-#' @param target_case_prop Numeric scalar or vector of case proportions for
-#'   binary traits. Required for p-value method with binary traits. Values
-#'   must be in (0, 1). If scalar, recycled to match length of
-#'   \code{target_MAF}. If vector, must have same length as \code{target_MAF}.
-#' @param method Character (default \code{"auto"}). For \code{glow_B_model}
-#'   objects: \code{"auto"} uses the primary method from the model,
-#'   \code{"beta_method"} forces the beta method model,
-#'   \code{"pvalue_method"} forces the p-value method model. Ignored for
-#'   raw \code{lm} objects.
-#'
-#' @return Numeric vector of predicted B values (same length as
-#'   \code{target_MAF}). Non-negative (floored at 0).
+#' @return An unnamed numeric vector of nonnegative magnitudes in target
+#'   units, in the same order as \code{target_MAF}.
 #'
 #' @details
-#' \strong{Beta Method Models:}
+#' For a predicted square \eqn{v}, the magnitude is \eqn{\sqrt{|v|}}.
+#' For a predicted log square \eqn{v}, it is \eqn{\exp(v/2)}. The p-value
+#' method gives \eqn{h} on this scale. Following Section 6.1 of the paper
+#' cited in \code{\link{get_B}}, the target effect magnitude is
+#' \eqn{h/\sqrt{c(1-c)}} for a binary phenotype with study case fraction
+#' \eqn{c}, and \eqn{h\,\mathrm{SD}(Y)} for a continuous phenotype \eqn{Y}.
+#' Prediction stops if the required target information is missing.
 #'
-#' The function handles all 8 candidate model transformations:
-#' \itemize{
-#'   \item Models 1-4: Y response (B = sqrt(abs(predicted)))
-#'   \item Models 5-8: log(Y) response (B = sqrt(exp(predicted)))
-#' }
+#' The direct beta method applies no further scaling. When the training
+#' trait type is known it must match the target. The caller must verify
+#' that continuous measurements use the same units and that binary
+#' coefficients are log odds ratios.
 #'
-#' Each model uses one of 4 predictor transformations:
-#' \itemize{
-#'   \item X (MAF directly)
-#'   \item fX = MAF * (1 - MAF)
-#'   \item logX = log(MAF)
-#'   \item logfX = log(MAF * (1 - MAF))
-#' }
-#'
-#' \strong{P-value Method Models:}
-#'
-#' These models predict h-squared (heritability) rather than BETA^2.
-#' The h-squared predictions must be converted to B values using trait-specific
-#' formulas. This conversion was previously performed inside
-#' \code{.estimate_B_pvalue()} but has been moved here to support the
-#' train/predict separation.
-#'
-#' If \code{target_trait} is not provided for a p-value method model, the
-#' function returns \code{sqrt(h^2)} with a warning (an approximation
-#' that ignores trait-specific scaling).
-#'
-#' \strong{Method Selection for glow_B_model:}
-#' \itemize{
-#'   \item \code{method = "auto"}: Uses the primary method. If the model was
-#'     trained with a single method, that method is used. If trained with
-#'     "both", uses the method selected at training time by criterion
-#'     comparison (\code{model$comparison$method_selected}).
-#'   \item \code{method = "beta_method"}: Forces the beta method model.
-#'   \item \code{method = "pvalue_method"}: Forces the p-value method model.
-#' }
+#' For a model containing both fits, \code{"auto"} reads
+#' \code{model$comparison$method_selected}, including for older models.
+#' Individual \code{lm} fits from new training runs carry their method.
+#' For an older unmarked \code{lm}, \code{"auto"} assumes direct beta.
+#' Supply \code{method = "pvalue_method"} for an unmarked fit of \eqn{h^2}.
+#' Prediction takes linear time in the number of target variants for the
+#' standard models.
 #'
 #' @examples
 #' \dontrun{
@@ -127,7 +97,7 @@
 #' # P-value method with continuous trait conversion
 #' B_continuous <- predict_B(b_model_pval, new_maf,
 #'                            target_trait = "continuous",
-#'                            target_SE = 0.5)
+#'                            target_sd = 0.5)
 #' }
 #'
 #' @seealso
@@ -141,278 +111,187 @@ predict_B <- function(model, target_MAF,
                       target_trait = NULL,
                       target_SE = NULL,
                       target_case_prop = NULL,
-                      method = "auto") {
-
-  # ========== Input Validation ==========
-
-  # Validate target_MAF
-  if (!is.numeric(target_MAF)) {
+                      method = "auto",
+                      target_sd = NULL) {
+  if (!is.numeric(target_MAF) || !is.null(dim(target_MAF))) {
     stop("target_MAF must be a numeric vector")
   }
-  if (any(is.na(target_MAF))) {
-    stop("target_MAF must not contain NA values")
+  if (anyNA(target_MAF)) stop("target_MAF must not contain NA values")
+  target_MAF <- .fold_maf(target_MAF, allow_zero = TRUE, context = "target_MAF")
+  if (!is.null(target_trait) && (length(target_trait) != 1L ||
+      !is.character(target_trait) || !target_trait %in% c("binary", "continuous"))) {
+    stop("target_trait must be either 'binary', 'continuous', or NULL")
   }
-
-  # Fold MAF values > 0.5 to minor allele frequency convention
-  # After folding, validates that all values are in [0, 0.5]
-  # (allow_zero = TRUE because MAF = 0 is valid for prediction -> returns B = 0)
-  target_MAF <- .fold_maf(target_MAF, allow_zero = TRUE,
-                          context = "target_MAF")
-
-  # Handle empty input
-  if (length(target_MAF) == 0) {
-    return(numeric(0))
-  }
-
-  # Validate method parameter
+  target_sd <- .B_target_sd(target_sd, target_SE)
   valid_methods <- c("auto", "beta_method", "pvalue_method")
-  if (!method %in% valid_methods) {
+  if (length(method) != 1L || !method %in% valid_methods) {
     stop("method must be one of: ", paste(valid_methods, collapse = ", "))
   }
 
-  # ========== Extract lm Object and Determine Source Method ==========
+  # Read the stored method, even if a new training run would choose differently.
+  fit <- .B_resolve_fit(model, method)
+  method <- fit$method
+  lm_obj <- fit$lm_obj
 
-  # source_method tracks whether the lm came from beta or pvalue training.
+  # These coefficients are already in the units of the training phenotype.
+  .check_beta_trait(method, fit$training_trait, target_trait)
 
-  # This determines whether h2-to-B conversion is needed after prediction.
-  source_method <- NULL
-
-  if (inherits(model, "glow_B_model")) {
-    # --- glow_B_model input ---
-
-    # Determine which method to use
-    if (method == "auto") {
-      resolved_method <- model$method_used
-      # If method_used is "both", use the selected method from comparison
-      if (resolved_method == "both") {
-        resolved_method <- model$comparison$method_selected
-      }
-    } else {
-      resolved_method <- method
-    }
-
-    lm_obj <- model$models[[resolved_method]]
-    if (is.null(lm_obj)) {
-      available <- names(Filter(Negate(is.null), model$models))
-      stop("Method '", resolved_method, "' not available in this model. ",
-           "Available methods: ", paste(available, collapse = ", "))
-    }
-
-    source_method <- resolved_method
-
-  } else if (inherits(model, "lm")) {
-    # --- Raw lm input ---
-    lm_obj <- model
-    if (is.null(attr(lm_obj, "model_id"))) {
-      stop("Raw lm object must have a 'model_id' attribute (1-8). ",
-           "Use a glow_B_model object from train_B_model() instead.")
-    }
-
-    # For raw lm objects, assume beta method (direct B prediction)
-    # unless the caller explicitly specifies otherwise via method
-    source_method <- "beta_method"
-
-  } else {
-    stop("model must be a 'glow_B_model' object or an 'lm' object, ",
-         "got class: ", paste(class(model), collapse = ", "))
-  }
-
-  # ========== Identify Zero-MAF Entries ==========
-
-  # MAF = 0 is a special case: no allele means no effect
-  zero_maf <- target_MAF == 0
-  nonzero_maf <- target_MAF[!zero_maf]
-
-  # If all MAFs are zero, return all zeros
-  if (length(nonzero_maf) == 0) {
-    return(rep(0, length(target_MAF)))
-  }
-
-  # ========== Predict from lm Object ==========
-
-  # Core prediction and back-transformation (shared for both methods)
-  predicted_raw <- .predict_B_from_lm(lm_obj, nonzero_maf)
-
-  # ========== Post-Processing Based on Source Method ==========
-
-  if (source_method == "pvalue_method") {
-    # P-value method: predicted_raw contains h = sqrt(h-squared) (already
-    # back-transformed by .predict_B_from_lm). We need to convert h -> B.
-    B_nonzero <- .convert_h2_to_B(
-      h = predicted_raw,
-      target_trait = target_trait,
-      target_SE = target_SE,
-      target_case_prop = target_case_prop,
-      n_target = length(nonzero_maf)
-    )
-  } else {
-    # Beta method: predicted_raw is already B values
-    B_nonzero <- predicted_raw
-  }
-
-  # ========== Enforce Non-Negative ==========
-
-  B_nonzero[B_nonzero < 0] <- 0
-
-  # ========== Reassemble with Zero-MAF Entries ==========
-
+  # Keep zero positions when applying a vector of study case fractions.
+  positive <- target_MAF > 0
   B <- numeric(length(target_MAF))
-  B[!zero_maf] <- B_nonzero
-  B[zero_maf] <- 0
-
-  # Return unnamed numeric vector
+  if (!any(positive)) return(B)
+  B[positive] <- .predict_B_from_lm(lm_obj, target_MAF[positive])
+  if (method == "pvalue_method") {
+    B <- .convert_h_to_B(B, target_trait, target_sd, target_case_prop)
+  }
+  if (any(!is.finite(B))) stop("Nonfinite B prediction. Check the model and target scale.")
   as.numeric(B)
 }
 
 
 #################### INTERNAL HELPER FUNCTIONS ####################
 
-#' Core Prediction and Back-Transformation from lm Object
-#'
-#' @description
-#' Internal helper that performs the prediction from an lm object and
-#' applies appropriate back-transformation based on whether the model
-#' used a log(Y) response. For beta method models, returns B values
-#' (sqrt of predicted Y). For p-value method models, returns h-squared
-#' values (the raw predicted quantity before trait-specific conversion).
-#'
-#' @param lm_obj A fitted lm object with model_id attribute
-#' @param nonzero_maf Numeric vector of non-zero MAF values
-#'
-#' @return Numeric vector of back-transformed predictions. For beta
-#'   method: B = sqrt(|Y|) or sqrt(exp(logY)). For p-value method:
-#'   h2 = |Y| or exp(logY) (before sqrt, since caller handles h2->B).
-#'
-#' @details
-#' The back-transformation logic depends on the response variable in
-#' the model formula:
-#' \itemize{
-#'   \item If "logY" is in the model terms: predicted value is log(Y),
-#'     so result = sqrt(|exp(predicted)|).
-#'   \item Otherwise: predicted value is Y directly,
-#'     so result = sqrt(|predicted|).
-#' }
-#'
-#' This function applies the same back-transformation regardless of
-#' whether the model came from beta or pvalue training. For beta method
-#' models, Y = BETA^2, so the result is B = sqrt(BETA^2). For p-value
-#' method models, Y = h^2, so the result is h = sqrt(h^2). The caller
-#' (predict_B) is responsible for the additional h-to-B conversion when
-#' the source method is p-value.
-#'
+#' Resolve the fit that predictions use, and the trait type it was trained on
+#' @param model A \code{glow_B_model}, or a fitted \code{lm} taken from one.
+#' @param method \code{"auto"} for the stored primary method, or
+#'   \code{"beta_method"} or \code{"pvalue_method"}.
+#' @return List with the resolved \code{method}, its \code{lm_obj}, and the
+#'   \code{training_trait}, which is NULL when the object does not record it.
 #' @keywords internal
 #' @noRd
-.predict_B_from_lm <- function(lm_obj, nonzero_maf) {
-  # Construct transformed predictors
-  # Provide all 4 predictor columns; predict() picks the right one
-  newdata <- data.frame(
-    X    = nonzero_maf,
-    fX   = nonzero_maf * (1 - nonzero_maf),
-    logX = log(nonzero_maf),
-    logfX = log(nonzero_maf * (1 - nonzero_maf))
-  )
-
-  # Predict
-  predicted <- predict(lm_obj, newdata = newdata)
-
-  # Back-transform based on response variable
-  model_terms <- all.vars(formula(lm_obj))
-
-  if ("logY" %in% model_terms) {
-    # Model predicted log(Y); Y = B^2 (or h^2), so B = sqrt(exp(predicted))
-    B <- sqrt(abs(exp(predicted)))
+.B_resolve_fit <- function(model, method = "auto") {
+  if (inherits(model, "glow_B_model")) {
+    if (method == "auto") method <- .B_primary_method(model)
+    lm_obj <- model$models[[method]]
+    if (is.null(lm_obj)) {
+      available <- names(Filter(Negate(is.null), model$models))
+      stop("Method '", method, "' not available in this model. Available methods: ",
+           paste(available, collapse = ", "))
+    }
+    training_trait <- model$training_summary$trait_type
+    if (is.null(training_trait)) training_trait <- model$training_data$trait
+  } else if (inherits(model, "lm")) {
+    lm_obj <- model
+    if (is.null(attr(lm_obj, "model_id"))) {
+      stop("Raw lm object must have a 'model_id' attribute. Use a glow_B_model instead.")
+    }
+    source <- attr(lm_obj, "B_method")
+    if (method == "auto") method <- if (is.null(source)) "beta_method" else source
+    if (!is.null(source) && method != source) {
+      stop("Requested method conflicts with the stored lm method '", source, "'.")
+    }
+    training_trait <- attr(lm_obj, "training_trait")
   } else {
-    # Model predicted Y directly; B = sqrt(abs(Y))
-    B <- sqrt(abs(predicted))
+    stop("model must be a 'glow_B_model' object or an 'lm' object, got class: ",
+         paste(class(model), collapse = ", "))
   }
-
-  as.numeric(B)
+  list(method = method, lm_obj = lm_obj, training_trait = training_trait)
 }
 
 
-#' Convert h-squared Predictions to B Values
+#' Stop when a direct beta fit is asked to serve another trait type
 #'
-#' @description
-#' Internal helper that converts h-squared (heritability) predictions from
-#' the p-value method to trait-specific B (effect size) values. This logic
-#' was previously in \code{.estimate_B_pvalue()} and has been moved here
-#' as part of the train/predict separation refactoring.
-#'
-#' @param h Numeric vector of sqrt(h-squared) values from .predict_B_from_lm().
-#'   The function receives h = sqrt(h2), not h2 itself, because
-#'   .predict_B_from_lm() applies sqrt() during back-transformation.
-#' @param target_trait Character string or NULL: "binary" or "continuous"
-#' @param target_SE Numeric scalar or vector. Required for continuous traits
-#' @param target_case_prop Numeric scalar or vector. Required for binary traits
-#' @param n_target Integer, the number of target MAF values (for recycling)
-#'
-#' @return Numeric vector of B values
-#'
-#' @details
-#' The input \code{h2} is actually h = sqrt(h-squared), because
-#' .predict_B_from_lm() already applies sqrt() to the predicted Y values.
-#' For the p-value method, Y = h-squared, so sqrt(Y) = h.
-#'
-#' Conversion formulas (matching the old .estimate_B_pvalue() logic):
-#' \itemize{
-#'   \item Continuous trait: B = h * SE (where h = sqrt(h2))
-#'   \item Binary trait: B = h / sqrt(p0 * (1 - p0))
-#'     where p0 is the case proportion
-#'   \item NULL trait: B = h (returns sqrt(h2) with a warning)
-#' }
-#'
+#' The coefficients of a direct beta fit are in the units of the training
+#' phenotype (log odds ratios for a binary trait), and no conversion to another
+#' trait type is defined for them.
+#' @param method Resolved method name.
+#' @param training_trait Trait type recorded at training, or NULL if unknown.
+#' @param target_trait Trait type of the analysis, or NULL to assume the training one.
+#' @return NULL, invisibly. Stops on a recorded training trait that is
+#'   \code{"mixed"} or differs from the target.
 #' @keywords internal
 #' @noRd
-.convert_h2_to_B <- function(h, target_trait, target_SE, target_case_prop,
-                              n_target) {
-  # h is sqrt(h-squared), produced by .predict_B_from_lm() which applies
-  # sqrt(abs(predicted)) to the model's predicted h^2 values
+.check_beta_trait <- function(method, training_trait, target_trait) {
+  if (method == "beta_method" && !is.null(training_trait) &&
+      (training_trait == "mixed" ||
+       (!is.null(target_trait) && training_trait != target_trait))) {
+    stop("Direct beta method requires matching trait types and units. Training is '",
+         training_trait, "'. Use a compatible model or the p-value method.", call. = FALSE)
+  }
+  invisible(NULL)
+}
 
+
+#' Read the stored primary method without reselecting a model
+#' @param model A trained \code{glow_B_model}.
+#' @return Name of the primary fit in \code{model$models}.
+#' @keywords internal
+#' @noRd
+.B_primary_method <- function(model) {
+  key <- model$method_used
+  if (identical(key, "both")) key <- model$comparison$method_selected
+  if (length(key) != 1L || !key %in% c("beta_method", "pvalue_method")) {
+    stop("No valid stored primary method. Specify method explicitly.")
+  }
+  key
+}
+
+
+#' Resolve the target phenotype SD at the public interface
+#' @param target_sd,target_SE Current and deprecated arguments.
+#' @return A positive finite scalar, or NULL when omitted.
+#' @keywords internal
+#' @noRd
+.B_target_sd <- function(target_sd, target_SE) {
+  if (!is.null(target_SE)) {
+    if (!is.null(target_sd)) stop("Supply only target_sd, not both target_sd and target_SE.")
+    warning("target_SE is deprecated. Pass the target phenotype SD as target_sd. ",
+            "A coefficient standard error is inappropriate.", call. = FALSE)
+    target_sd <- target_SE
+  }
+  if (!is.null(target_sd) && (!is.numeric(target_sd) || length(target_sd) != 1L ||
+      !is.null(dim(target_sd)) || !is.finite(target_sd) || target_sd <= 0)) {
+    stop("target_sd must be a positive finite scalar giving the target phenotype SD.")
+  }
+  target_sd
+}
+
+
+#' Predict magnitudes before any conversion to target units
+#' @param lm_obj Fitted linear model of squared or log squared magnitude.
+#' @param nonzero_maf Positive folded target MAFs.
+#' @return Numeric vector of direct beta magnitudes or standardized magnitudes.
+#' @keywords internal
+#' @noRd
+.predict_B_from_lm <- function(lm_obj, nonzero_maf) {
+  newdata <- data.frame(
+    X = nonzero_maf, fX = nonzero_maf * (1 - nonzero_maf),
+    logX = log(nonzero_maf), logfX = log(nonzero_maf * (1 - nonzero_maf))
+  )
+  predicted <- predict(lm_obj, newdata = newdata)
+  if (length(predicted) != length(nonzero_maf) || any(!is.finite(predicted))) {
+    stop("Expected one finite prediction per positive target MAF.")
+  }
+  as.numeric(.B_magnitude(predicted, formula(lm_obj)[[2L]]))
+}
+
+
+#' Convert standardized magnitudes to target phenotype units
+#' @param h Magnitudes after back-transformation.
+#' @param target_trait,target_sd,target_case_prop Target information from \code{predict_B}.
+#' @return Numeric vector of target effect magnitudes.
+#' @keywords internal
+#' @noRd
+.convert_h_to_B <- function(h, target_trait, target_sd, target_case_prop) {
   if (is.null(target_trait)) {
-    # No trait specified: return h = sqrt(h2) as approximation
-    warning("P-value method model requires target_trait for proper h2-to-B ",
-            "conversion. Returning sqrt(h2) as approximation (no trait-specific ",
-            "scaling applied).")
-    return(h)
+    stop("P-value method requires target_trait ('binary' or 'continuous') to convert h to B.")
   }
-
   if (target_trait == "continuous") {
-    # Continuous trait: B = h * SE
-    if (is.null(target_SE)) {
-      stop("target_SE is required for continuous target trait with p-value method")
+    if (is.null(target_sd)) {
+      stop("target_sd is required for continuous target trait with p-value method")
     }
-    # Allow target_SE to be scalar or vector
-    if (length(target_SE) == 1) {
-      target_SE <- rep(target_SE, n_target)
-    } else if (length(target_SE) != n_target) {
-      stop("target_SE must be either a single value or have the same length ",
-           "as target_MAF")
-    }
-    B <- h * target_SE
-
-  } else if (target_trait == "binary") {
-    # Binary trait: B = h / sqrt(p0 * (1 - p0))
-    # where p0 is case proportion in case-control study
-    if (is.null(target_case_prop)) {
-      stop("target_case_prop is required for binary target trait with ",
-           "p-value method")
-    }
-    # Allow target_case_prop to be scalar or vector
-    if (length(target_case_prop) == 1) {
-      target_case_prop <- rep(target_case_prop, n_target)
-    } else if (length(target_case_prop) != n_target) {
-      stop("target_case_prop must be either a single value or have the same ",
-           "length as target_MAF")
-    }
-    if (any(target_case_prop <= 0 | target_case_prop >= 1)) {
-      stop("target_case_prop values must be in the interval (0, 1)")
-    }
-    B <- h / sqrt(target_case_prop * (1 - target_case_prop))
-
-  } else {
-    stop("target_trait must be 'binary', 'continuous', or NULL, got: '",
-         target_trait, "'")
+    return(h * target_sd)
   }
 
-  as.numeric(B)
+  if (is.null(target_case_prop)) {
+    stop("target_case_prop is required for binary target trait with p-value method")
+  }
+  if (!length(target_case_prop) %in% c(1L, length(h)) || !is.null(dim(target_case_prop))) {
+    stop("target_case_prop must be a single value or have the same length as target_MAF")
+  }
+  if (!is.numeric(target_case_prop) || any(!is.finite(target_case_prop)) ||
+      any(target_case_prop <= 0 | target_case_prop >= 1)) {
+    stop("target_case_prop values must be in the interval (0, 1)")
+  }
+  h / sqrt(target_case_prop * (1 - target_case_prop))
 }

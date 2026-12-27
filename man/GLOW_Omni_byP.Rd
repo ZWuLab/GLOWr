@@ -13,7 +13,8 @@ GLOW_Omni_byP(
   test_specs = NULL,
   include_snv_cct = TRUE,
   return_weights = FALSE,
-  ...
+  ...,
+  omnibus_weights = "equal"
 )
 }
 \arguments{
@@ -39,6 +40,9 @@ internally-assembled weight matrix to the result (forwarded from
 \code{run_bsf_tests}).}
 
 \item{...}{Additional arguments passed to \code{run_bsf_tests}.}
+
+\item{omnibus_weights}{Relative weights in the final CCT. See
+\code{\link{resolve_omnibus_weights}} for names, formulas and examples.}
 }
 \value{
 Same structure as \code{\link{GLOW_Omni}}.

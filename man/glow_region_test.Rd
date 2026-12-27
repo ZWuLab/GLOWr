@@ -24,7 +24,9 @@ glow_region_test(
   region_summary = FALSE,
   variant_index = NULL,
   verbose = 0,
-  debug_errors = FALSE
+  debug_errors = FALSE,
+  remove_lindep = TRUE,
+  omnibus_weights = "equal"
 )
 }
 \arguments{
@@ -60,10 +62,16 @@ both PI prediction and STAAR annotation imputation.}
 exclusive with \code{b_model}.}
 
 \item{b_model}{A \code{glow_B_model} (from \code{\link{train_B_model}} /
-\code{\link{load_B_model}}). Mutually exclusive with \code{b_func}.}
+\code{\link{load_B_model}}). Mutually exclusive with \code{b_func}.
+For p-value fits the analysis uses the case fraction or the continuous
+phenotype SD from the aligned null-model sample. Direct effects retain
+their original scale, so a direct beta fit must have been trained on the
+trait type of \code{null_model}. The call stops otherwise, before it
+reads the region.}
 
-\item{ld_threshold}{Numeric. LD-pruning threshold on the absolute correlation
-(default \code{glow_preprocessing_defaults()$ld_threshold}, 0.9).}
+\item{ld_threshold}{Absolute Pearson correlation cutoff in (0, 1].
+A value of 1 (default) skips pairwise pruning. Smaller values prune
+pairs with \eqn{|r|} strictly above the cutoff.}
 
 \item{mac_threshold}{Integer. MAC threshold for rare-variant collapsing, variants with
 MAC strictly below it (default \code{glow_preprocessing_defaults()$mac_threshold}, 10).}
@@ -87,7 +95,20 @@ LD Score regression intercept from \code{\link{ldsc_regression}}). It
 multiplies the score-statistic Z-scores that \code{\link{glow_test}}
 combines (and the evidence-packet \code{Z_standard}/\code{Z_SPA}); the
 correlation \code{M_Z} is invariant to a uniform Z rescaling and
-\code{M_s}/\code{s0} are left untouched. \code{z_scale = 1} is a no-op.}
+\code{M_s}/\code{s0} are left untouched. \code{z_scale = 1} is a no-op.
+The embedded STAAR comparison also scales the score numerators by
+\code{z_scale}, retaining the fitted null covariance. This requires a
+binomial or Gaussian \code{STAAR::fit_null_glm} when the multiplier
+differs from one. The STAAR columns then report a modified comparison
+using the same calibration factor as GLOW. With a Gaussian model, the
+t statistic that STAAR's ACAT-V test computes for an individual common
+variant keeps the residual variance of the unscaled fit in its
+denominator, so its square is \code{z_scale^2} times the unscaled one
+only up to a relative difference of at most the fraction of the residual
+variance that the variant explains. The Burden and SKAT statistics, and
+every statistic of a binomial model, are rescaled exactly. STAAR uses
+ordinary scores even if GLOW uses SPA. Use \code{z_scale = 1} for
+native STAAR.}
 
 \item{staar}{STAAR context, or NULL (default) for GLOW only. When non-NULL, a
 list with \code{null_model} (a \code{STAAR::fit_null_glm} object),
@@ -126,6 +147,16 @@ signaled it and the names of the functions on the stack from this function down 
 the signal (\code{"<message> [call: <call>. stack: f1 > f2 > ... > fk]"}), so that a
 failing region of a scan can be located without rerunning it. The status and every
 result column are the same as with FALSE.}
+
+\item{remove_lindep}{Remove linearly dependent columns after pairwise
+pruning (default TRUE). See \code{\link{filter_variants_ld}}.}
+
+\item{omnibus_weights}{Final CCT weights. See \code{\link{resolve_omnibus_weights}}.
+Evidence records the request, effective normalized weights, omitted
+Burden tests and numerical diagnostics. When positive-weight inputs
+are exactly 0 or 1, \code{cct_endpoints} records their values by
+component name or processed unit index before applying the
+\code{cct_input_cap} of 0.999.}
 }
 \value{
 A list with components:

@@ -12,7 +12,7 @@ train_B_model(
   training_P_mlog10 = NULL,
   training_N = NULL,
   method = "auto",
-  selection_criterion = "R2",
+  selection_criterion = "LOOCV_MSE",
   custom_models = NULL,
   outlier_method = "none",
   outlier_action = "flag",
@@ -45,17 +45,18 @@ training_P_mlog10 should be provided (not both)}
 training data. Use this instead of training_P when dealing with extremely
 small p-values to avoid numerical underflow}
 
-\item{training_N}{Numeric vector of sample sizes from training data. Required
-for p-value/Z-score method}
+\item{training_N}{Positive sample sizes for the p-value method. Supply one
+value for all variants or a vector aligned with \code{training_MAF}.}
 
-\item{method}{Character string specifying which method to use: "auto"
-(default), "beta", "pvalue", or "both". "auto" uses both methods when
-the beta method is possible and p-value data is available, otherwise uses
-the available method. "both" runs both methods for comparison}
+\item{method}{\code{"auto"} (default) and \code{"both"} fit each available
+method and use the p-value method as primary when possible. If only one
+method has enough usable rows and a finite score, use that method. Choose
+\code{"beta"} or \code{"pvalue"} to require that method alone.}
 
-\item{selection_criterion}{Character string specifying model selection
-criterion: "R2" (default), "adj_R2", or "CV_R2". See
-\code{\link{select_best_model}} for guidance on choosing a criterion}
+\item{selection_criterion}{Criterion for selecting a curve within each
+method. The default \code{"LOOCV_MSE"} minimizes mean squared error
+on held-out magnitudes. For the R-squared criteria (\code{"R2"},
+\code{"adj_R2"}, and \code{"CV_R2"}), see \code{\link{select_best_model}}.}
 
 \item{custom_models}{Optional list of custom model formulas to include in
 candidate model set. Each element should be a formula object}
@@ -90,13 +91,13 @@ containing the best fitted lm objects}
 \item{all_models_info}{List with \code{beta_method} and/or
 \code{pvalue_method} containing complete model comparison info}
 \item{outliers}{List with outlier detection results}
-\item{training_summary}{List with n_original, n_used,
-n_outliers_detected, trait_type}
+\item{training_summary}{List with n_original, n_used (primary fit),
+n_outliers_detected, and trait_type}
 \item{training_data}{List with MAF, BETA, P, P_mlog10, N, trait
 (retained for diagnostics)}
-\item{comparison}{List with training-time model comparison when
-method="both": selection_criterion, criterion values, and
-method_selected}
+\item{comparison}{List filled when both methods gave a fit:
+selection_criterion, the criterion value of each method, and
+method_selected (the primary method). Its elements are NULL otherwise}
 \item{selection_criterion}{The model selection criterion used}
 }
 }
@@ -119,7 +120,8 @@ enables "train once, predict many times" workflows.
 \itemize{
 \item Uses training_BETA values directly
 \item Fits regression model: \eqn{BETA^2 \sim f(MAF)}
-\item Best when training and target have the same trait type
+\item Requires matching trait types and coefficients in target units
+(log odds for binary traits)
 }
 
 \strong{Method 2: P-value Method} (\code{pvalue_method})
@@ -129,33 +131,31 @@ enables "train once, predict many times" workflows.
 \item Can transfer information between different trait types
 }
 
-\strong{Method Selection Logic:}
-\itemize{
-\item method="auto": Uses "both" if beta method possible + p-value data
-available; otherwise uses the available method
-\item method="beta": Only beta method (requires training_BETA)
-\item method="pvalue": Only p-value method (requires training_P/training_N)
-\item method="both": Runs both, compares at training time using
-selection_criterion
-}
+For the p-value method, compute \eqn{h^2=Z^2/(2Nq(1-q))}, where
+\eqn{q} is the MAF and \eqn{Z^2} is the upper-tail chi-squared quantile
+with one degree of freedom. The model assumes that the standardized
+magnitude transfers across studies. See \code{\link{predict_B}} for
+conversion to the target phenotype scale.
 
-\strong{Training-Time Comparison (method="both"):}
+Each method needs at least three usable observations. The beta method
+uses finite nonzero coefficients for one trait type. The p-value method
+uses finite p-values below one and positive finite sample sizes. A raw
+p-value rounded to zero uses the numerical floor. Prefer
+\code{training_P_mlog10} for very small p-values. Each method excludes
+rows without a finite positive squared magnitude before fitting its
+candidates. When removing outliers, both fits exclude the union of
+flagged variants. The original row numbers remain in \code{outliers}.
 
-When both methods are run, the function compares model quality using the
-selection_criterion (R2/adj_R2/CV_R2) applied to each method's best model.
-The method with the better criterion value is recorded as
-\code{comparison$method_selected}. Note that the two methods model different
-response variables (BETA^2 vs h^2), so this comparison reflects which
-transformation better captures the MAF-effect relationship.
-
-Full prediction-based comparison (correlation, RMSE between B vectors)
-requires target data and is performed by \code{\link{get_B}} after
-calling \code{\link{predict_B}}.
+When both fits are available, \code{comparison$method_selected} is
+\code{"pvalue_method"}. The two criterion values describe separate
+responses, \eqn{|\hat{\beta}|} and \eqn{h} for the default criterion.
+They never decide between methods. To compare predictions in the same
+units, use \code{\link{get_B}} with \code{return_full = TRUE}.
 }
 \section{Computational Complexity}{
 
-O(8 * n_train) where n_train = length(training_MAF) (fitting 8 models).
-With CV_R2 criterion: O(8 * n_train^2) due to leave-one-out CV.
+The standard fits and their leave-one-out scores take linear time in
+the number of training variants.
 }
 
 \examples{

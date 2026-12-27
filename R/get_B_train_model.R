@@ -45,15 +45,16 @@
 #' @param training_P_mlog10 Numeric vector of -log10 transformed p-values from
 #'   training data. Use this instead of training_P when dealing with extremely
 #'   small p-values to avoid numerical underflow
-#' @param training_N Numeric vector of sample sizes from training data. Required
-#'   for p-value/Z-score method
-#' @param method Character string specifying which method to use: "auto"
-#'   (default), "beta", "pvalue", or "both". "auto" uses both methods when
-#'   the beta method is possible and p-value data is available, otherwise uses
-#'   the available method. "both" runs both methods for comparison
-#' @param selection_criterion Character string specifying model selection
-#'   criterion: "R2" (default), "adj_R2", or "CV_R2". See
-#'   \code{\link{select_best_model}} for guidance on choosing a criterion
+#' @param training_N Positive sample sizes for the p-value method. Supply one
+#'   value for all variants or a vector aligned with \code{training_MAF}.
+#' @param method \code{"auto"} (default) and \code{"both"} fit each available
+#'   method and use the p-value method as primary when possible. If only one
+#'   method has enough usable rows and a finite score, use that method. Choose
+#'   \code{"beta"} or \code{"pvalue"} to require that method alone.
+#' @param selection_criterion Criterion for selecting a curve within each
+#'   method. The default \code{"LOOCV_MSE"} minimizes mean squared error
+#'   on held-out magnitudes. For the R-squared criteria (\code{"R2"},
+#'   \code{"adj_R2"}, and \code{"CV_R2"}), see \code{\link{select_best_model}}.
 #' @param custom_models Optional list of custom model formulas to include in
 #'   candidate model set. Each element should be a formula object
 #' @param outlier_method Character string specifying outlier detection method:
@@ -80,13 +81,13 @@
 #'     \item{all_models_info}{List with \code{beta_method} and/or
 #'       \code{pvalue_method} containing complete model comparison info}
 #'     \item{outliers}{List with outlier detection results}
-#'     \item{training_summary}{List with n_original, n_used,
-#'       n_outliers_detected, trait_type}
+#'     \item{training_summary}{List with n_original, n_used (primary fit),
+#'       n_outliers_detected, and trait_type}
 #'     \item{training_data}{List with MAF, BETA, P, P_mlog10, N, trait
 #'       (retained for diagnostics)}
-#'     \item{comparison}{List with training-time model comparison when
-#'       method="both": selection_criterion, criterion values, and
-#'       method_selected}
+#'     \item{comparison}{List filled when both methods gave a fit:
+#'       selection_criterion, the criterion value of each method, and
+#'       method_selected (the primary method). Its elements are NULL otherwise}
 #'     \item{selection_criterion}{The model selection criterion used}
 #'   }
 #'
@@ -97,7 +98,8 @@
 #' \itemize{
 #'   \item Uses training_BETA values directly
 #'   \item Fits regression model: \eqn{BETA^2 \sim f(MAF)}
-#'   \item Best when training and target have the same trait type
+#'   \item Requires matching trait types and coefficients in target units
+#'     (log odds for binary traits)
 #' }
 #'
 #' \strong{Method 2: P-value Method} (\code{pvalue_method})
@@ -107,32 +109,30 @@
 #'   \item Can transfer information between different trait types
 #' }
 #'
-#' \strong{Method Selection Logic:}
-#' \itemize{
-#'   \item method="auto": Uses "both" if beta method possible + p-value data
-#'     available; otherwise uses the available method
-#'   \item method="beta": Only beta method (requires training_BETA)
-#'   \item method="pvalue": Only p-value method (requires training_P/training_N)
-#'   \item method="both": Runs both, compares at training time using
-#'     selection_criterion
-#' }
+#' For the p-value method, compute \eqn{h^2=Z^2/(2Nq(1-q))}, where
+#' \eqn{q} is the MAF and \eqn{Z^2} is the upper-tail chi-squared quantile
+#' with one degree of freedom. The model assumes that the standardized
+#' magnitude transfers across studies. See \code{\link{predict_B}} for
+#' conversion to the target phenotype scale.
 #'
-#' \strong{Training-Time Comparison (method="both"):}
+#' Each method needs at least three usable observations. The beta method
+#' uses finite nonzero coefficients for one trait type. The p-value method
+#' uses finite p-values below one and positive finite sample sizes. A raw
+#' p-value rounded to zero uses the numerical floor. Prefer
+#' \code{training_P_mlog10} for very small p-values. Each method excludes
+#' rows without a finite positive squared magnitude before fitting its
+#' candidates. When removing outliers, both fits exclude the union of
+#' flagged variants. The original row numbers remain in \code{outliers}.
 #'
-#' When both methods are run, the function compares model quality using the
-#' selection_criterion (R2/adj_R2/CV_R2) applied to each method's best model.
-#' The method with the better criterion value is recorded as
-#' \code{comparison$method_selected}. Note that the two methods model different
-#' response variables (BETA^2 vs h^2), so this comparison reflects which
-#' transformation better captures the MAF-effect relationship.
-#'
-#' Full prediction-based comparison (correlation, RMSE between B vectors)
-#' requires target data and is performed by \code{\link{get_B}} after
-#' calling \code{\link{predict_B}}.
+#' When both fits are available, \code{comparison$method_selected} is
+#' \code{"pvalue_method"}. The two criterion values describe separate
+#' responses, \eqn{|\hat{\beta}|} and \eqn{h} for the default criterion.
+#' They never decide between methods. To compare predictions in the same
+#' units, use \code{\link{get_B}} with \code{return_full = TRUE}.
 #'
 #' @section Computational Complexity:
-#' O(8 * n_train) where n_train = length(training_MAF) (fitting 8 models).
-#' With CV_R2 criterion: O(8 * n_train^2) due to leave-one-out CV.
+#' The standard fits and their leave-one-out scores take linear time in
+#' the number of training variants.
 #'
 #' @examples
 #' \dontrun{
@@ -194,7 +194,7 @@ train_B_model <- function(training_trait,
                           training_P_mlog10 = NULL,
                           training_N = NULL,
                           method = "auto",
-                          selection_criterion = "R2",
+                          selection_criterion = "LOOCV_MSE",
                           custom_models = NULL,
                           outlier_method = "none",
                           outlier_action = "flag",
@@ -209,7 +209,8 @@ train_B_model <- function(training_trait,
   valid_training_traits <- c("binary", "continuous", "mixed")
 
   # training_trait can be NULL, "binary", "continuous", or "mixed"
-  if (!is.null(training_trait) && !training_trait %in% valid_training_traits) {
+  if (!is.null(training_trait) &&
+      (length(training_trait) != 1L || !training_trait %in% valid_training_traits)) {
     stop("training_trait must be 'binary', 'continuous', 'mixed', or NULL, got: ",
          training_trait)
   }
@@ -218,9 +219,11 @@ train_B_model <- function(training_trait,
   training_trait_normalized <- if (is.null(training_trait)) "mixed" else training_trait
 
   # Validate MAF values: must be numeric, non-empty, no NAs in valid range
-  if (!is.numeric(training_MAF) || length(training_MAF) == 0) {
+  if (!is.numeric(training_MAF) || !is.null(dim(training_MAF)) || length(training_MAF) == 0) {
     stop("training_MAF must be a non-empty numeric vector")
   }
+
+  if (any(!is.finite(training_MAF))) stop("training_MAF must contain finite values")
 
   # Fold MAF values > 0.5 to minor allele frequency convention
   # After folding, validates that all values are in (0, 0.5]
@@ -241,13 +244,13 @@ train_B_model <- function(training_trait,
     selection_criterion <- "CV_R2"
   }
 
-  valid_criteria <- c("R2", "adj_R2", "CV_R2")
+  valid_criteria <- c("LOOCV_MSE", "R2", "adj_R2", "CV_R2")
   if (!selection_criterion %in% valid_criteria) {
     if (selection_criterion %in% c("AIC", "BIC")) {
       stop(
         "AIC and BIC criteria are inappropriate for comparing models with ",
         "different response transformations (Y vs log(Y)).\n\n",
-        "Valid criteria: 'R2', 'adj_R2', 'CV_R2'."
+        "Valid criteria: 'LOOCV_MSE', 'R2', 'adj_R2', 'CV_R2'."
       )
     } else {
       stop("selection_criterion must be one of: ",
@@ -284,438 +287,102 @@ train_B_model <- function(training_trait,
     stop("cook_threshold must be a positive numeric value")
   }
 
-  # ========== Determine Method to Use ==========
-
-  # Check if beta method is possible (requires BETA and single training trait)
-  beta_method_possible <- training_trait_normalized %in% c("binary", "continuous") &&
-                          !is.null(training_BETA)
-
-  if (method == "auto") {
-    # Auto mode: Use both if BETA + P available, else whichever is available
-    has_pvalue_data <- !is.null(training_P) || !is.null(training_P_mlog10)
-
-    if (beta_method_possible && has_pvalue_data) {
-      method_to_use <- "both"
-      if (verbose >= 2) {
-        message("Auto mode: Using both methods for comparison ",
-                "(same trait, both BETA and P available)")
-      }
-    } else if (beta_method_possible) {
-      method_to_use <- "beta"
-      if (verbose >= 2) {
-        message("Auto mode: Using direct beta method (BETA available)")
-      }
-    } else if (has_pvalue_data) {
-      method_to_use <- "pvalue"
-      if (verbose >= 2) {
-        if (training_trait_normalized == "mixed") {
-          message("Auto mode: Using p-value/Z-score method (mixed training traits)")
-        } else {
-          message("Auto mode: Using p-value/Z-score method")
-        }
-      }
-    } else {
-      stop("Insufficient data: need either training_BETA (for beta method) ",
-           "or training_P/training_P_mlog10 (for pvalue method)")
-    }
-  } else {
-    method_to_use <- method
-  }
-
-  # Validate that beta method is not requested when training trait is mixed
-  if (method_to_use %in% c("beta", "both") &&
-      training_trait_normalized == "mixed") {
-    if (method == "beta") {
-      stop("Direct beta method cannot be used when training_trait is 'mixed' ",
-           "or NULL. Use method = 'pvalue' instead.")
-    } else if (method == "both") {
-      if (verbose >= 1) {
-        message("Note: Only p-value method available for mixed training traits, ",
-                "ignoring 'both' request")
-      }
-      method_to_use <- "pvalue"
-    }
-  }
-
-  # Validate required data for chosen method
-  if (method_to_use %in% c("beta", "both") && is.null(training_BETA)) {
-    stop("training_BETA is required for method '", method_to_use, "'")
-  }
-
-  # For p-value method, need either training_P or training_P_mlog10 (not both)
-  if (method_to_use %in% c("pvalue", "both")) {
-    if (is.null(training_P) && is.null(training_P_mlog10)) {
-      stop("Either training_P or training_P_mlog10 is required for method '",
-           method_to_use, "'")
-    }
-    if (!is.null(training_P) && !is.null(training_P_mlog10)) {
-      stop("Provide either training_P or training_P_mlog10, not both")
-    }
-    if (is.null(training_N)) {
-      stop("training_N is required for method '", method_to_use, "'")
-    }
-  }
-
-  # ========== Save Original Training Data Before Outlier Removal ==========
-  # These copies are used for the output training_data field so that outlier
-  # indices remain consistent with the original data (Issue: outlier removal
-  # was overwriting the local vectors, making stored indices invalid).
-  original_training_MAF <- training_MAF
-  original_training_BETA <- training_BETA
-  original_training_P <- training_P
-  original_training_P_mlog10 <- training_P_mlog10
-  original_training_N <- training_N
-
-  # ========== Outlier Detection ==========
-
-  outliers_beta_method <- NULL
-  outliers_pvalue_method <- NULL
-  training_indices_kept <- seq_along(training_MAF)
-
-  if (outlier_method != "none") {
-
-    # Detect outliers for beta method if applicable
-    if (method_to_use %in% c("beta", "both") && !is.null(training_BETA)) {
-      if (verbose >= 2) {
-        message("Detecting outliers for beta method...")
-      }
-
-      outliers_beta_method <- detect_B_outliers(
-        MAF = training_MAF,
-        values = training_BETA^2,  # Use BETA^2 as in the model
-        method = outlier_method,
-        cook_threshold = cook_threshold,
-        biological_rules = biological_rules,
-        verbose = verbose
-      )
-
-      if (length(outliers_beta_method$indices) > 0 && verbose >= 1) {
-        message(sprintf(
-          "Beta method: Found %d outliers (%.1f%% of training data)",
-          length(outliers_beta_method$indices),
-          100 * length(outliers_beta_method$indices) / length(training_MAF)))
-      }
-    }
-
-    # Detect outliers for pvalue method if applicable
-    if (method_to_use %in% c("pvalue", "both") &&
-        (!is.null(training_P) || !is.null(training_P_mlog10))) {
-      if (verbose >= 2) {
-        message("Detecting outliers for p-value method...")
-      }
-
-      # Calculate h-squared for outlier detection
-      Z2 <- .compute_chi2_from_pvalue(
-        p = training_P, p_mlog10 = training_P_mlog10)
-      h2 <- Z2 / (2 * training_N * training_MAF * (1 - training_MAF))
-
-      outliers_pvalue_method <- detect_B_outliers(
-        MAF = training_MAF,
-        values = h2,
-        method = outlier_method,
-        cook_threshold = cook_threshold,
-        biological_rules = biological_rules,
-        verbose = verbose
-      )
-
-      if (length(outliers_pvalue_method$indices) > 0 && verbose >= 1) {
-        message(sprintf(
-          "P-value method: Found %d outliers (%.1f%% of training data)",
-          length(outliers_pvalue_method$indices),
-          100 * length(outliers_pvalue_method$indices) / length(training_MAF)))
-      }
-    }
-
-    # Combine outliers if both methods used
-    if (method_to_use == "both") {
-      combined_outliers <- unique(c(
-        outliers_beta_method$indices,
-        outliers_pvalue_method$indices))
-    } else if (method_to_use == "beta") {
-      combined_outliers <- outliers_beta_method$indices
-    } else {
-      combined_outliers <- outliers_pvalue_method$indices
-    }
-
-    # Handle outliers based on action parameter
-    if (outlier_action == "remove" && length(combined_outliers) > 0) {
-      if (verbose >= 1) {
-        message(sprintf("Removing %d outliers from training data",
-                        length(combined_outliers)))
-      }
-
-      # Remove outliers from training data
-      training_indices_kept <- setdiff(
-        seq_along(training_MAF), combined_outliers)
-      training_MAF <- training_MAF[training_indices_kept]
-      if (!is.null(training_BETA)) {
-        training_BETA <- training_BETA[training_indices_kept]
-      }
-      if (!is.null(training_P)) {
-        training_P <- training_P[training_indices_kept]
-      }
-      if (!is.null(training_P_mlog10)) {
-        training_P_mlog10 <- training_P_mlog10[training_indices_kept]
-      }
-      if (!is.null(training_N)) {
-        training_N <- training_N[training_indices_kept]
-      }
-
-      # Check if we have enough data left
-      if (length(training_MAF) < 3) {
-        warning("After removing outliers, only ", length(training_MAF),
-                " training points remain. Results may be unreliable.")
-      }
-    } else if (outlier_action == "flag" && length(combined_outliers) > 0 &&
-               verbose >= 1) {
-      message("Outliers flagged but not removed ",
-              "(use outlier_action='remove' to remove them)")
-    }
-  }
-
-  # ========== Train Models ==========
-
-  model_beta_method <- NULL
-  model_pvalue_method <- NULL
-  all_models_beta_method <- NULL
-  all_models_pvalue_method <- NULL
-  training_MAF_beta <- NULL      # Track beta-specific MAF (after zero removal)
-  training_BETA_beta <- NULL     # Track beta-specific BETA (after zero removal)
-
-  # Train beta method model if requested
-  if (method_to_use %in% c("beta", "both")) {
-    if (verbose >= 2) {
-      message("Training beta method model...")
-    }
-
-    # Detect and handle zero-valued BETA elements
-    # The model selection requires Y = BETA^2 > 0 for log transformation
-    zero_indices <- which(training_BETA == 0)
-
-    if (length(zero_indices) > 0) {
-      if (verbose >= 1) {
-        message(sprintf(
-          "Detected %d zero-valued BETA elements (%.1f%% of training data)",
-          length(zero_indices),
-          100 * length(zero_indices) / length(training_BETA)))
-        message("Removing these SNVs from beta method training data")
-      }
-
-      # Check if all BETA values are zero
-      if (length(zero_indices) == length(training_BETA)) {
-        stop("All training_BETA values are zero. ",
-             "Cannot estimate effect sizes with beta method.")
-      }
-
-      # Remove zero-valued BETA and corresponding MAF values
-      training_MAF_beta <- training_MAF[-zero_indices]
-      training_BETA_beta <- training_BETA[-zero_indices]
-
-      if (verbose >= 2) {
-        message(sprintf(
-          "Using %d non-zero BETA values for beta method (%.1f%% of original)",
-          length(training_BETA_beta),
-          100 * length(training_BETA_beta) / length(training_BETA)))
-      }
-    } else {
-      # No zero values, use all data
-      training_MAF_beta <- training_MAF
-      training_BETA_beta <- training_BETA
-    }
-
-    # Call the renamed training helper
-    result_beta <- .train_B_beta_method(
-      training_MAF = training_MAF_beta,
-      training_BETA = training_BETA_beta,
-      selection_criterion = selection_criterion,
-      custom_models = custom_models,
-      show_model_selection = show_model_selection,
-      verbose = verbose
-    )
-    model_beta_method <- result_beta$model
-    all_models_beta_method <- result_beta$all_models_info
-  }
-
-  # Train p-value method model if requested
-  if (method_to_use %in% c("pvalue", "both")) {
-    if (verbose >= 2) {
-      message("Training p-value method model...")
-    }
-
-    result_pvalue <- .train_B_pvalue_method(
-      training_MAF = training_MAF,
-      training_P = training_P,
-      training_P_mlog10 = training_P_mlog10,
-      training_N = training_N,
-      selection_criterion = selection_criterion,
-      custom_models = custom_models,
-      show_model_selection = show_model_selection,
-      verbose = verbose
-    )
-    model_pvalue_method <- result_pvalue$model
-    all_models_pvalue_method <- result_pvalue$all_models_info
-  }
-
-  # ========== Training-Time Method Comparison ==========
-
-  # When both methods are trained, compare model quality using the
-  # selection criterion. This is training-time only: we compare model
-  # fit metrics, NOT B predictions (which require target data).
-  comparison <- list(
-    selection_criterion = NULL,
-    criterion_beta_method = NULL,
-    criterion_pvalue_method = NULL,
-    method_selected = NULL
+  # Keep separate masks so missing coefficients cannot discard p-value data.
+  responses <- .B_training_responses(
+    training_trait_normalized, training_MAF, training_BETA, training_P,
+    training_P_mlog10, training_N, method, verbose
   )
 
-  if (method_to_use == "both") {
+  # Outlier indices refer to the original table, even for partial columns.
+  outliers <- list(method = outlier_method, action = outlier_action,
+                   beta_method = NULL, pvalue_method = NULL, indices_removed = integer())
+  flagged <- integer()
+  if (outlier_method != "none") {
+    for (key in names(responses)) {
+      outliers[[key]] <- .B_training_outliers(
+        responses[[key]], training_MAF, method = outlier_method,
+        cook_threshold = cook_threshold, biological_rules = biological_rules,
+        verbose = verbose
+      )
+      flagged <- union(flagged, outliers[[key]]$indices)
+    }
+    if (outlier_action == "remove") outliers$indices_removed <- sort(flagged)
+  }
+
+  # Select each curve on a common set of rows within its own method.
+  models <- all_models_info <- list(beta_method = NULL, pvalue_method = NULL)
+  for (key in names(responses)) {
+    response <- responses[[key]]
+    rows <- setdiff(which(is.finite(response)), outliers$indices_removed)
     if (verbose >= 2) {
-      message("Comparing model quality to select primary method...")
+      message("Training ", sub("_method$", "", key), " method model on ",
+              length(rows), " variants.")
+    }
+    # A partial column may have enough observations but no estimable
+    # slope. Only a lack of usable rows or scores can drop that method.
+    fit <- if (length(rows) < 3L) {
+      simpleError("Need at least 3 observations to fit models after filtering.")
+    } else {
+      tryCatch(select_best_model(
+        training_MAF[rows], response[rows], criterion = selection_criterion,
+        custom_models = custom_models, return_all = TRUE, verbose = show_model_selection
+      ), glow_B_no_score = identity)
+    }
+    if (inherits(fit, "error")) {
+      if (length(responses) == 1L) stop(fit)
+      warning("Skipping ", key, ". ", conditionMessage(fit), call. = FALSE)
+      next
     }
 
-    # Extract criterion values for both models
-    # Beta method: Y = BETA^2 ~ f(MAF)
-    Y_beta <- training_BETA_beta^2
-    criterion_beta <- .extract_model_criterion(
-      model = model_beta_method,
-      X = training_MAF_beta,
-      Y = Y_beta,
-      criterion = selection_criterion,
-      verbose = verbose
-    )
-
-    # P-value method: Y = h^2 ~ f(MAF)
-    Z2 <- .compute_chi2_from_pvalue(
-      p = training_P, p_mlog10 = training_P_mlog10)
-    Y_pvalue <- Z2 / (2 * training_N * training_MAF * (1 - training_MAF))
-    criterion_pvalue <- .extract_model_criterion(
-      model = model_pvalue_method,
-      X = training_MAF,
-      Y = Y_pvalue,
-      criterion = selection_criterion,
-      verbose = verbose
-    )
-
-    # Determine which model is better (higher is better for all criteria)
-    beta_is_better <- criterion_beta > criterion_pvalue
-
-    method_selected <- if (beta_is_better) "beta_method" else "pvalue_method"
-
-    if (verbose >= 1) {
-      message(sprintf(
-        "Selected %s as primary (%s: beta_method=%.4f, pvalue_method=%.4f)",
-        method_selected,
-        selection_criterion,
-        criterion_beta,
-        criterion_pvalue
-      ))
+    # Retain the response scale when a caller extracts an lm for prediction.
+    info <- fit$all_models_info
+    for (i in seq_along(info$models)) {
+      attr(info$models[[i]]$model, "B_method") <- key
+      attr(info$models[[i]]$model, "training_trait") <- training_trait_normalized
     }
+    models[[key]] <- info$models[[fit$best_name]]$model
+    all_models_info[[key]] <- info
+  }
 
+  # Use the saved within-method scores for diagnostics only. A beta error
+  # and a standardized-magnitude error do not share a unit.
+  primary <- if (!is.null(models$pvalue_method)) "pvalue_method" else "beta_method"
+  if (is.null(models[[primary]])) stop("No method has a usable training fit.")
+  both <- !is.null(models$beta_method) && !is.null(models$pvalue_method)
+  comparison <- list(selection_criterion = NULL, criterion_beta_method = NULL,
+                     criterion_pvalue_method = NULL, method_selected = NULL)
+  if (both) {
+    beta <- all_models_info$beta_method$summary_table
+    pvalue <- all_models_info$pvalue_method$summary_table
     comparison <- list(
       selection_criterion = selection_criterion,
-      criterion_beta_method = criterion_beta,
-      criterion_pvalue_method = criterion_pvalue,
-      method_selected = method_selected
+      criterion_beta_method = beta[[selection_criterion]][beta$is_best],
+      criterion_pvalue_method = pvalue[[selection_criterion]][pvalue$is_best],
+      method_selected = primary
     )
+    if (verbose >= 1) {
+      message("Selected pvalue_method as primary because p-values and sample sizes are available.")
+    }
   }
 
-  # ========== Compile Training Summary ==========
-
-  # Calculate original number of training samples
-  # Use original_training_MAF which was saved before any outlier removal
-  n_original_training <- length(original_training_MAF)
-
-  # Count total outliers detected (before any removal)
-  if (method_to_use == "both") {
-    n_outliers_detected <- length(unique(c(
-      if (!is.null(outliers_beta_method)) {
-        outliers_beta_method$indices
-      } else {
-        integer(0)
-      },
-      if (!is.null(outliers_pvalue_method)) {
-        outliers_pvalue_method$indices
-      } else {
-        integer(0)
-      }
-    )))
-  } else if (method_to_use == "beta" && !is.null(outliers_beta_method)) {
-    n_outliers_detected <- length(outliers_beta_method$indices)
-  } else if (method_to_use == "pvalue" && !is.null(outliers_pvalue_method)) {
-    n_outliers_detected <- length(outliers_pvalue_method$indices)
-  } else {
-    n_outliers_detected <- 0
-  }
-
-  # Translate method_to_use to the _method naming convention
-  method_used_name <- switch(method_to_use,
-    beta = "beta_method",
-    pvalue = "pvalue_method",
-    both = "both"
-  )
-
-  # ========== Build glow_B_model Object ==========
-
-  result <- structure(list(
-    # Method identifier
-    method_used = method_used_name,
-
-    # Best fitted lm objects
-    models = list(
-      beta_method = model_beta_method,
-      pvalue_method = model_pvalue_method
-    ),
-
-    # Complete model info for model comparison and diagnostics
-    all_models_info = list(
-      beta_method = all_models_beta_method,
-      pvalue_method = all_models_pvalue_method
-    ),
-
-    # Outlier information
-    outliers = list(
-      method = outlier_method,
-      action = outlier_action,
-      beta_method = outliers_beta_method,
-      pvalue_method = outliers_pvalue_method,
-      indices_removed = if (outlier_action == "remove" &&
-                            outlier_method != "none") {
-        all_original <- seq_len(n_original_training)
-        setdiff(all_original, training_indices_kept)
-      } else {
-        integer(0)
-      }
-    ),
-
-    # Training data summary
+  structure(list(
+    method_used = if (both) "both" else primary,
+    models = models,
+    all_models_info = all_models_info,
+    outliers = outliers,
     training_summary = list(
-      n_original = n_original_training,
-      n_used = length(training_MAF),
-      n_outliers_detected = n_outliers_detected,
+      n_original = length(training_MAF),
+      n_used = length(all_models_info[[primary]]$training_data$X),
+      n_outliers_detected = length(flagged),
       trait_type = training_trait_normalized
     ),
-
-    # Training data (retained for diagnostics and prediction)
-    # Uses original (pre-outlier-removal) data so that outlier indices
-    # stored in $outliers$beta_method$indices are consistent with these vectors
     training_data = list(
-      MAF = original_training_MAF,
-      BETA = original_training_BETA,
-      P = original_training_P,
-      P_mlog10 = original_training_P_mlog10,
-      N = original_training_N,
-      trait = training_trait_normalized
+      MAF = training_MAF, BETA = training_BETA, P = training_P,
+      P_mlog10 = training_P_mlog10, N = training_N, trait = training_trait_normalized
     ),
-
-    # Method comparison (populated when method = "both")
     comparison = comparison,
-
-    # Selection criterion used
     selection_criterion = selection_criterion
-
   ), class = "glow_B_model")
-
-  return(result)
 }
 
 
@@ -808,11 +475,11 @@ print.glow_B_model <- function(x, ...) {
   # Comparison info (when both methods)
   if (x$method_used == "both" && !is.null(x$comparison$method_selected)) {
     cat("\n--- Method Comparison ---\n")
-    cat("  Criterion:        ", x$comparison$selection_criterion, "\n")
+    cat("  Within-method criterion: ", x$comparison$selection_criterion, "\n")
     cat("  Beta method:      ",
-        sprintf("%.4f", x$comparison$criterion_beta_method), "\n")
+        sprintf("%.5g", x$comparison$criterion_beta_method), "\n")
     cat("  P-value method:   ",
-        sprintf("%.4f", x$comparison$criterion_pvalue_method), "\n")
+        sprintf("%.5g", x$comparison$criterion_pvalue_method), "\n")
     cat("  Selected:         ", x$comparison$method_selected, "\n")
   }
 

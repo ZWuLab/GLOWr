@@ -1,4 +1,4 @@
-# cran-comments for GLOWr 0.3.8
+# cran-comments for GLOWr 0.4.0
 
 ## Test environment
 - R 4.3.3 on x86_64-conda-linux-gnu
@@ -30,6 +30,12 @@ unable to verify current time
 ```
 * checking dependencies in R code ... NOTE
 Warning: program compiled against libxml 213 using older 209
+```
+
+```
+* checking R code for possible problems ... [19s/19s] NOTE
+fisher_test_Z: multiple local function definitions for ‘g_fisher’ with
+  different formal arguments
 ```
 
 ```

@@ -1,121 +1,23 @@
 # This file contains helper functions for GLOW variant-set tests.
 
-#' Cauchy Combination Test
-#'
-#' Combines multiple p-values using the Cauchy Combination Test (CCT).
-#' This is an internal helper function used in GLOW_Omni test to combine
-#' p-values from different variant-set tests (Burden, SKAT, Fisher).
-#'
-#' @description
-#' The Cauchy Combination Test transforms p-values using the Cauchy distribution
-#' and combines them via averaging. The method is robust to correlation among
-#' tests and maintains valid type I error control.
-#'
-#' The CCT statistic is computed as:
-#' \deqn{T_{CCT} = \frac{1}{n} \sum_{i=1}^{n} \tan\left(\pi(0.5 - p_i)\right)}
-#'
-#' where \eqn{p_i} are the individual p-values. Under the null hypothesis,
-#' \eqn{T_{CCT}} follows a standard Cauchy distribution. The combined p-value
-#' is obtained as \eqn{P(C > T_{CCT})} where \eqn{C \sim Cauchy(0,1)}.
-#'
-#' For numerical stability:
-#' - Very small p-values (< thr.smallp): Use special formula \eqn{1/(\pi \cdot p_i)}
-#' - Large p-values (> thr.largp): Truncate to thr.largp
-#'
-#' @details
-#' The Cauchy transformation handles extreme p-values gracefully:
-#'
-#' 1. **Regular p-values** (thr.smallp \eqn{\le} p \eqn{\le} thr.largp):
-#'    Transform using \eqn{\tan(\pi(0.5 - p))}
-#'
-#' 2. **Very small p-values** (p < thr.smallp):
-#'    Use approximation \eqn{1/(\pi \cdot p)} to avoid numerical issues
-#'    with tan() near the asymptote
-#'
-#' 3. **Large p-values** (p > thr.largp):
-#'    Truncate to thr.largp to prevent negative contributions that could
-#'    mask significant signals
-#'
-#' The CCT is particularly useful for combining dependent tests because it
-#' maintains valid type I error control without requiring knowledge of the
-#' correlation structure among tests.
-#'
-#' **Computational Complexity**: O(n) where n is the number of p-values
-#'
-#' **Assumptions**:
-#' - Input p-values are valid (between 0 and 1)
-#' - P-values represent valid hypothesis tests
-#'
-#' @param PVAL Numeric vector of p-values to combine (must be in [0,1])
-#' @param thr.largp Numeric threshold for large p-values. P-values exceeding
-#'   this threshold are truncated to thr.largp. Default: 0.9
-#' @param thr.smallp Numeric threshold for very small p-values. P-values below
-#'   this threshold use a special stable formula. Default: 1e-15
-#'
-#' @return A list with two elements:
-#' \describe{
-#'   \item{cct}{The CCT test statistic (numeric)}
-#'   \item{pval_cct}{The combined p-value from the Cauchy distribution (numeric)}
-#' }
-#'
-#' @references
-#' Liu Y, Xie J (2020). "Cauchy Combination Test: A Powerful Test With Analytic
-#' p-Value Calculation Under Arbitrary Dependency Structures."
-#' Journal of the American Statistical Association, 115(529), 393-402.
-#' \doi{10.1080/01621459.2018.1554485}
-#'
-#' @examples
-#' # Combine three independent p-values
-#' p_vals <- c(0.01, 0.05, 0.10)
-#' result <- cct_test(p_vals)
-#' result$pval_cct  # Combined p-value
-#'
-#' # Handle very small p-values
-#' p_vals_small <- c(1e-20, 1e-18, 0.05)
-#' result_small <- cct_test(p_vals_small)
-#'
-#' # Handle large p-values (will be truncated)
-#' p_vals_large <- c(0.001, 0.95, 0.99)
-#' result_large <- cct_test(p_vals_large)
-#'
+# Limit the negative contribution of a shifted-gamma endpoint.
+.glow_cct_cap <- 0.999
+
+#' Equal-weight Cauchy combination used by the family summaries
+#' @param PVAL Component probabilities.
+#' @param thr.largp Optional upper bound, 1 for an uncapped test.
+#' @param auxiliary Whether this is a summary beside a separately weighted
+#'   final CCT. Conflicting endpoints invalidate that summary alone.
+#' @return The statistic and upper-tail probability.
 #' @noRd
-cct_test <- function(PVAL, thr.largp = 0.9, thr.smallp = 1e-15) {
-  # Truncate large p-values to threshold
-  # This prevents negative contributions that could mask significant signals
-  PVAL[PVAL > thr.largp] <- thr.largp
-
-  # Identify very small p-values that need special handling
-  is.small <- (PVAL < thr.smallp)
-
-  # Initialize statistic vector
-  CCTSTAT <- PVAL
-
-  # Case 1: No very small p-values - use standard formula for all
-  if (sum(is.small) == 0) {
-    # Standard Cauchy transformation: tan(pi * (0.5 - p))
-    # Mean gives equal weight (1/n) to each p-value
-    cct <- mean(tan(pi * (0.5 - CCTSTAT)))
+cct_test <- function(PVAL, thr.largp = .glow_cct_cap, auxiliary = FALSE) {
+  if (auxiliary && thr.largp == 1 && !anyNA(PVAL) && any(PVAL == 0) && any(PVAL == 1) &&
+      all(is.finite(PVAL) & PVAL >= 0 & PVAL <= 1)) {
+    warning("Auxiliary CCT undefined with both 0 and 1. Checking final weights separately.",
+            call. = FALSE)
+    return(list(cct = NA_real_, pval_cct = NA_real_))
   }
-
-  # Case 2: Some very small p-values - use mixed formula
-  if (sum(is.small) > 0) {
-    # Regular p-values: standard Cauchy transformation
-    CCTSTAT[!is.small] <- tan((0.5 - CCTSTAT[!is.small]) * pi)
-
-    # Very small p-values: use stable approximation 1/(pi * p)
-    # This avoids numerical issues with tan() near the asymptote at pi/2
-    CCTSTAT[is.small] <- 1 / CCTSTAT[is.small] / pi
-
-    # Combine all transformed values
-    cct <- mean(CCTSTAT)
-  }
-
-  # Compute combined p-value from Cauchy distribution
-  # Upper tail: P(Cauchy > cct)
-  pval_cct <- pcauchy(cct, lower.tail = FALSE)
-
-  # Return both statistic and p-value
-  return(list(cct = cct, pval_cct = pval_cct))
+  GFisher::weighted_cct(PVAL, p_cap = thr.largp)[c("cct", "pval_cct")]
 }
 
 
@@ -217,7 +119,7 @@ calcu_SgZ_p <- function(g, Zscores, wts, calc_p = FALSE, M = NULL, df = NULL,
     wts <- pmax(wts, 0)
   }
 
-  # Always scale the weights to sum to 1 (if non-zero)
+  # Normalize by the L1 norm. Opposing weights may have a zero signed sum.
   if (mean(abs(wts)) > 0) {
     wts <- wts / sum(abs(wts))
   } else {
@@ -248,7 +150,21 @@ calcu_SgZ_p <- function(g, Zscores, wts, calc_p = FALSE, M = NULL, df = NULL,
       S <- sum(wts * Zscores)
 
       # Variance of S under null: Var(S) = t(wts) %*% M %*% wts
-      S_sd <- sqrt(t(wts) %*% M %*% wts)
+      variance <- drop(t(wts) %*% M %*% wts)
+      # Bound cancellation relative to the unsigned terms of this contrast.
+      # pnorm(sd = 0) could otherwise yield p = 0 even when S = 0.
+      magnitude <- drop(crossprod(abs(wts), abs(M) %*% abs(wts)))
+      if (!is.finite(variance) || !is.finite(magnitude) ||
+          variance < -1e-10 * magnitude) {
+        stop("Invalid Burden contrast covariance.", call. = FALSE)
+      }
+      if (variance <= 1e-10 * magnitude) {
+        problem <- simpleError("Burden contrast has nonpositive or numerically unresolved null variance.",
+                               call = NULL)
+        class(problem) <- c("glow_unresolved_burden", class(problem))
+        stop(problem)
+      }
+      S_sd <- sqrt(variance)
 
       # Two-sided p-value: P(|N(0, sigma^2)| > |S|)
       p <- pnorm(abs(S), mean = 0, sd = S_sd, lower.tail = FALSE) * 2
@@ -586,11 +502,11 @@ fisher_test_Z <- function(Zscores, M = diag(length(Zscores)),
 #' @details
 #' **Algorithm**:
 #' For each test (row i in DF and W matrices):
-#' 1. If DF[i] = Inf: Call burden_test
+#' 1. If \code{DF[i] = Inf}, call \code{burden_test}.
 #' 2. Else: Create g function with g_GFisher and call calcu_SgZ_p
 #' 3. Store statistic and p-value
 #'
-#' Row names are automatically generated as "df_[df]_[w_name]".
+#' Row names are automatically generated as \code{df_[df]_[w_name]}.
 #'
 #' **Computational Complexity**: O(k * n^2) where k is number of tests
 #'
@@ -622,9 +538,13 @@ fisher_test_Z <- function(Zscores, M = diag(length(Zscores)),
 #' W <- rbind(rep(1,10), rep(1,10), rep(1,10))  # Equal weights
 #' result <- multi_SgZ_test(Z, DF, W, M, p.type="two", calcu_p=TRUE)
 #'
+#' @param omit_unresolved Allow a mixed omnibus to omit a Burden contrast
+#'   with unresolved variance. Direct tests stop by default.
 #' @noRd
 multi_SgZ_test <- function(Zscores, DF, W, M, p.type = "two", calcu_p = TRUE,
-                           is.posi.wts = TRUE, w_names = rownames(W), ...) {
+                           is.posi.wts = TRUE, w_names = rownames(W), ...,
+                           omit_unresolved = FALSE) {
+  omitted <- integer()
 
   # Number of tests
   testN <- nrow(DF)
@@ -638,13 +558,20 @@ multi_SgZ_test <- function(Zscores, DF, W, M, p.type = "two", calcu_p = TRUE,
 
     if (DF[i, 1] == Inf) {
       # Burden test: df=Inf, use normal distribution
-      result <- burden_test(
+      result <- tryCatch(burden_test(
         scores = Zscores,
         M = M,
         wts = W[i, ],
         calc_p = calcu_p,
         is.posi.wts = is.posi.wts
-      )
+      ), glow_unresolved_burden = function(e) {
+        if (!omit_unresolved) stop(e)
+        NULL
+      })
+      if (is.null(result)) {
+        omitted <- c(omitted, i)
+        next
+      }
 
     } else {
       # GFisher-based tests (SKAT, Fisher, etc.)
@@ -673,7 +600,9 @@ multi_SgZ_test <- function(Zscores, DF, W, M, p.type = "two", calcu_p = TRUE,
     }
   }
 
-  return(list(STAT = STAT, PVAL = PVAL))
+  result <- list(STAT = STAT, PVAL = PVAL)
+  if (length(omitted)) result$omitted <- omitted
+  result
 }
 
 
@@ -714,6 +643,7 @@ multi_SgZ_test <- function(Zscores, DF, W, M, p.type = "two", calcu_p = TRUE,
 #' @param p.type Character string: "two" for two-sided, "one" for one-sided
 #' @param calcu_p Logical; if TRUE, calculate p-values. Default: TRUE
 #' @param is.posi.wts Logical; if TRUE, force weights to be non-negative. Default: TRUE
+#' @param auxiliary Whether the CCT is one of several reported summaries.
 #' @param ... Additional arguments passed to multi_SgZ_test
 #'
 #' @return A list with elements:
@@ -740,7 +670,7 @@ multi_SgZ_test <- function(Zscores, DF, W, M, p.type = "two", calcu_p = TRUE,
 #'
 #' @noRd
 omni_SgZ_test <- function(Zscores, DF, W, M, p.type = "two", calcu_p = TRUE,
-                          is.posi.wts = TRUE, ...) {
+                          is.posi.wts = TRUE, ..., auxiliary = FALSE) {
 
   # Compute multiple tests
   multi_tests <- multi_SgZ_test(
@@ -756,7 +686,9 @@ omni_SgZ_test <- function(Zscores, DF, W, M, p.type = "two", calcu_p = TRUE,
 
   # Combine p-values using CCT if requested
   if (calcu_p) {
-    cct_result <- cct_test(multi_tests$PVAL)
+    included <- setdiff(seq_len(nrow(DF)), multi_tests$omitted)
+    if (!length(included)) stop("No defined component remains for the omnibus.")
+    cct_result <- cct_test(multi_tests$PVAL[included, 1L], auxiliary = auxiliary)
     cct <- cct_result$cct
     pval_cct <- cct_result$pval_cct
   } else {
@@ -765,10 +697,12 @@ omni_SgZ_test <- function(Zscores, DF, W, M, p.type = "two", calcu_p = TRUE,
   }
 
   # Return individual test results plus CCT
-  return(list(
+  out <- list(
     STAT = rbind(multi_tests$STAT, cct),
     PVAL = rbind(multi_tests$PVAL, pval_cct),
     cct = cct,
     pval_cct = pval_cct
-  ))
+  )
+  if (length(multi_tests$omitted)) out$omitted <- multi_tests$omitted
+  out
 }

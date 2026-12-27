@@ -51,6 +51,21 @@
 #'   oversubscription.
 #' @param verbose Integer verbosity level (0=silent, 1=progress, 2=detailed).
 #'
+#' @param score_output The allele whose copies the scores count. The default
+#'   \code{"ref"} counts the REF allele, which is the dosage that the GDS file
+#'   stores, and returns the columns listed under Value. For diploid biallelic
+#'   data with mean imputation, \code{"minor"} counts the less frequent allele
+#'   in the analysis sample (REF at a tie). It returns the same columns, now
+#'   for the minor allele and without the multiplier \code{z_scale}, and
+#'   appends \code{counted}, \code{other}, \code{counted_frequency},
+#'   \code{flipped_from_ref}, \code{z_scale}, and standard and SPA Z and P
+#'   columns with \code{_raw} and \code{_cal} suffixes. An unavailable
+#'   SPA score is missing. With \code{"minor"} the scan stops at a record
+#'   that is not biallelic, whose REF or ALT allele is unknown, or that has
+#'   no called genotype in the analysis sample.
+#' @param z_scale Positive multiplier for the calibrated Z scores, typically
+#'   the reciprocal square root of the inflation factor. Default 1. A value
+#'   other than 1 requires \code{score_output = "minor"}.
 #' @return A data.frame with class "glow_marginal_scan" containing columns:
 #'   chr, pos, ref, alt, variant_id, MAF, MAC, score, var_score, Z, pvalue.
 #'   When SPA is active, additional columns Z_SPA and pvalue_SPA are included.
@@ -94,7 +109,8 @@
 marginal_scan <- function(gds_file, null_model, sample_id = NULL,
                           use_SPA = NULL, chunk_size = 2000L,
                           mac_cutoff = 1L, missing_imputation = "mean",
-                          output_csv = NULL, n_cores = 1L, verbose = 1) {
+                          output_csv = NULL, n_cores = 1L, verbose = 1,
+                          score_output = c("ref", "minor"), z_scale = 1) {
   if (!requireNamespace("SeqArray", quietly = TRUE)) {
     stop("SeqArray package required. Install with: BiocManager::install('SeqArray')")
   }
@@ -114,6 +130,16 @@ marginal_scan <- function(gds_file, null_model, sample_id = NULL,
   }
 
   missing_imputation <- match.arg(missing_imputation, c("mean", "zero"))
+  score_output <- match.arg(score_output)
+  if (!is.numeric(z_scale) || length(z_scale) != 1L || !is.finite(z_scale) || z_scale <= 0) {
+    stop("z_scale must be a finite positive number.")
+  }
+  if (score_output == "ref" && z_scale != 1) {
+    stop("A z_scale other than 1 requires score_output = \"minor\".")
+  }
+  if (score_output == "minor" && missing_imputation != "mean") {
+    stop("Minor-allele output requires mean imputation.")
+  }
 
   trait <- null_model$trait
 
@@ -131,6 +157,11 @@ marginal_scan <- function(gds_file, null_model, sample_id = NULL,
   # Open GDS
   gds <- SeqArray::seqOpen(gds_file, readonly = TRUE)
   on.exit(SeqArray::seqClose(gds), add = TRUE)
+
+  if (score_output == "minor" &&
+      SeqArray::seqSummary(gds, "genotype", verbose = FALSE)$dim[1] != 2L) {
+    stop("Minor-allele output requires diploid genotypes.")
+  }
 
   # Resolve sample IDs
   if (is.null(sample_id)) {
@@ -172,7 +203,8 @@ marginal_scan <- function(gds_file, null_model, sample_id = NULL,
   }
   scan_chunk <- function(handle, i) {
     .scan_variant_chunk(handle, chunk_ids(i), sample_id, reorder_idx,
-                        components, null_model, use_SPA, missing_imputation)
+                        components, null_model, use_SPA, missing_imputation,
+                        score_output, z_scale)
   }
 
   if (n_cores == 1L || n_chunks == 1L) {
@@ -600,14 +632,14 @@ annotate_gds_marginal <- function(gds_path, results,
 #' @param chunk_variant_ids The chunk's variant ids.
 #' @param sample_id,reorder_idx The null-model samples and the row order that
 #'   maps the GDS sample order back to them.
-#' @param components,null_model,use_SPA,missing_imputation As in
+#' @param components,null_model,use_SPA,missing_imputation,score_output,z_scale As in
 #'   \code{marginal_scan()}.
 #' @return A data.frame: chr, pos, ref, alt, variant_id, then the statistics.
 #' @keywords internal
 #' @noRd
 .scan_variant_chunk <- function(gds, chunk_variant_ids, sample_id, reorder_idx,
                                 components, null_model, use_SPA,
-                                missing_imputation) {
+                                missing_imputation, score_output = "ref", z_scale = 1) {
   # Set filter for this chunk
   SeqArray::seqSetFilter(gds, sample.id = sample_id,
                          variant.id = chunk_variant_ids, verbose = FALSE)
@@ -629,6 +661,16 @@ annotate_gds_marginal <- function(gds_path, results,
   # Reorder rows to match null model sample order
   G <- G[reorder_idx, , drop = FALSE]
 
+  if (score_output == "minor") {
+    if (any(lengths(allele_split) != 2L)) stop("Minor-allele output requires biallelic variants.")
+    frequency <- colMeans(G, na.rm = TRUE) / 2
+    if (any(!is.finite(frequency))) stop("Cannot orient a variant without called genotypes.")
+    flipped <- frequency > .5
+    # Recompute the score on the counted allele. Sign reversal alone assumes
+    # an exactly zero intercept score, which is not guaranteed after fitting.
+    G <- flip_alleles(G)
+  }
+
   # Process chunk
   if (isTRUE(use_SPA)) {
     chunk_result <- .process_chunk_SPA(G, components, null_model,
@@ -636,6 +678,12 @@ annotate_gds_marginal <- function(gds_path, results,
   } else {
     chunk_result <- .process_chunk_standard(G, components,
                                              missing_imputation)
+  }
+
+  if (score_output == "minor") {
+    chunk_result <- cbind(chunk_result,
+      .minor_score_fields(ref, alt, flipped, chunk_result$MAF,
+                          chunk_result$Z, chunk_result[["Z_SPA"]], z_scale))
   }
 
   # Combine with variant metadata
@@ -797,4 +845,28 @@ annotate_gds_marginal <- function(gds_path, results,
   MAC <- pmin(MAC, 2L * as.integer(n) - MAC)
 
   list(G = G, MAF = MAF, MAC = MAC)
+}
+
+#' Common SNP fields for an oriented scan and a regional drill-down.
+#' @param ref,alt Genomic alleles.
+#' @param flipped Logical vector indicating that ALT was counted.
+#' @param frequency Frequency of the counted allele.
+#' @param z,spa Raw standard and SPA statistics, with NULL for unavailable SPA.
+#' @param z_scale Multiplier for the calibrated statistics.
+#' @return A data frame in input order.
+#' @noRd
+.minor_score_fields <- function(ref, alt, flipped, frequency, z, spa, z_scale) {
+  if (anyNA(flipped) || anyNA(ref) || anyNA(alt) ||
+      any(!nzchar(ref) | !nzchar(alt) | ref == alt | ref == "." | alt == ".")) {
+    stop("Minor-allele output requires diploid biallelic data with known alleles.")
+  }
+  if (is.null(spa)) spa <- rep(NA_real_, length(z))
+  prob <- function(x) 2 * stats::pnorm(-abs(x))
+  data.frame(counted = ifelse(flipped, alt, ref), other = ifelse(flipped, ref, alt),
+             counted_frequency = frequency, flipped_from_ref = flipped,
+             z_scale = z_scale, Z_standard_raw = z, Z_SPA_raw = spa,
+             Z_standard_cal = z * z_scale, Z_SPA_cal = spa * z_scale,
+             P_standard_raw = prob(z), P_SPA_raw = prob(spa),
+             P_standard_cal = prob(z * z_scale), P_SPA_cal = prob(spa * z_scale),
+             stringsAsFactors = FALSE)
 }

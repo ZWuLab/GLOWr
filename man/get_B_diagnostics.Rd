@@ -33,7 +33,10 @@ A list of class "glow_B_diagnostics" containing:
 \itemize{
 \item model_fit: List with R^2, adj_R2, formula for each method
 \item residual_stats: Summary of residuals (mean, SD, range, normality test)
-\item outliers: Indices and details of potential outliers
+\item outliers: Indices and details of potential outliers. The indices
+count the rows that entered the primary fit, in order. They differ from
+the row numbers of the training table in \code{model$outliers} when
+training left rows out.
 \item method_comparison: Comparison metrics if both methods used
 \item qc_flags: Quality control warnings and recommendations
 \item summary_text: Human-readable summary
@@ -58,7 +61,7 @@ This function provides a comprehensive assessment of B estimation quality:
 Uses Cook's distance to identify influential observations that may affect
 model fit. Threshold is typically 4/n where n is sample size.
 
-\strong{Method Comparison (if both methods used):}
+\strong{Method Comparison (if both methods gave predictions for the same trait type):}
 \itemize{
 \item Correlation between methods
 \item RMSE (root mean squared error)

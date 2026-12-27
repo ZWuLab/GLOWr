@@ -10,98 +10,66 @@ predict_B(
   target_trait = NULL,
   target_SE = NULL,
   target_case_prop = NULL,
-  method = "auto"
+  method = "auto",
+  target_sd = NULL
 )
 }
 \arguments{
-\item{model}{A \code{glow_B_model} object (from \code{\link{train_B_model}}),
-or a raw \code{lm} object with a \code{model_id} attribute indicating
-which of the 8 candidate models it represents. For \code{glow_B_model}
-objects, the function extracts the appropriate lm model based on the
-\code{method} parameter.}
+\item{model}{A \code{glow_B_model} from \code{\link{train_B_model}}, or a
+fitted \code{lm} with a \code{model_id} attribute. See Details for older
+fits and raw \code{lm} objects.}
 
-\item{target_MAF}{Numeric vector of MAF values to predict B for. Values
-should be in \code{[0, 0.5]}. Values > 0.5 are automatically folded to
-\code{1 - MAF} with a warning. MAF = 0 returns B = 0.}
+\item{target_MAF}{Numeric vector of target frequencies. Values above 0.5
+are folded with a warning. Zero MAF gives zero effect.}
 
-\item{target_trait}{Character string or NULL (default NULL). Required when
-using a p-value method model: \code{"binary"} or \code{"continuous"}.
-Ignored for beta method models.}
+\item{target_trait}{\code{"binary"} or \code{"continuous"}. Required for
+p-value predictions at positive MAF. For direct beta, omitting this
+argument assumes the training trait type.}
 
-\item{target_SE}{Numeric scalar or vector of standard errors for the target
-data. Required for p-value method with continuous traits. If scalar,
-recycled to match length of \code{target_MAF}. If vector, must have
-same length as \code{target_MAF}.}
+\item{target_SE}{Deprecated alias for \code{target_sd}. The value must
+be the phenotype SD. A coefficient standard error is inappropriate.}
 
-\item{target_case_prop}{Numeric scalar or vector of case proportions for
-binary traits. Required for p-value method with binary traits. Values
-must be in (0, 1). If scalar, recycled to match length of
-\code{target_MAF}. If vector, must have same length as \code{target_MAF}.}
+\item{target_case_prop}{Proportion of cases in the target study, in (0, 1).
+Required for binary targets with the p-value method. Supply one value
+or a vector aligned with \code{target_MAF}, including zero MAFs.}
 
-\item{method}{Character (default \code{"auto"}). For \code{glow_B_model}
-objects: \code{"auto"} uses the primary method from the model,
-\code{"beta_method"} forces the beta method model,
-\code{"pvalue_method"} forces the p-value method model. Ignored for
-raw \code{lm} objects.}
+\item{method}{\code{"auto"} uses the stored primary method.
+\code{"beta_method"} or \code{"pvalue_method"} selects a specific fit.}
+
+\item{target_sd}{Supply this argument by name. Positive finite scalar giving the sample SD of the target
+phenotype. Required for continuous targets with the p-value method.
+Use 1 for a phenotype standardized to unit sample variance.}
 }
 \value{
-Numeric vector of predicted B values (same length as
-\code{target_MAF}). Non-negative (floored at 0).
+An unnamed numeric vector of nonnegative magnitudes in target
+units, in the same order as \code{target_MAF}.
 }
 \description{
-Applies a trained B estimation model to new MAF values without re-training.
-This enables the "train once, predict many times" workflow needed by the
-GLOW testing integration pipeline.
-
-For models trained via the beta method, the function predicts BETA^2 from
-MAF and back-transforms to B = sqrt(BETA^2).
-
-For models trained via the p-value method, the function predicts h-squared
-from MAF and converts to B using trait-specific formulas:
-\itemize{
-\item Continuous traits: \eqn{B = \sqrt{h^2} \times SE}
-\item Binary traits: \eqn{B = \sqrt{h^2} / \sqrt{p_0 (1 - p_0)}}
-where \eqn{p_0} is the case proportion
-}
+Predict allelic effect magnitudes at new minor allele frequencies (MAFs).
+A direct beta fit gives magnitudes in the units of its training coefficients.
+A p-value fit gives standardized magnitudes that require target study data.
 }
 \details{
-\strong{Beta Method Models:}
+For a predicted square \eqn{v}, the magnitude is \eqn{\sqrt{|v|}}.
+For a predicted log square \eqn{v}, it is \eqn{\exp(v/2)}. The p-value
+method gives \eqn{h} on this scale. Following Section 6.1 of the paper
+cited in \code{\link{get_B}}, the target effect magnitude is
+\eqn{h/\sqrt{c(1-c)}} for a binary phenotype with study case fraction
+\eqn{c}, and \eqn{h\,\mathrm{SD}(Y)} for a continuous phenotype \eqn{Y}.
+Prediction stops if the required target information is missing.
 
-The function handles all 8 candidate model transformations:
-\itemize{
-\item Models 1-4: Y response (B = sqrt(abs(predicted)))
-\item Models 5-8: log(Y) response (B = sqrt(exp(predicted)))
-}
+The direct beta method applies no further scaling. When the training
+trait type is known it must match the target. The caller must verify
+that continuous measurements use the same units and that binary
+coefficients are log odds ratios.
 
-Each model uses one of 4 predictor transformations:
-\itemize{
-\item X (MAF directly)
-\item fX = MAF * (1 - MAF)
-\item logX = log(MAF)
-\item logfX = log(MAF * (1 - MAF))
-}
-
-\strong{P-value Method Models:}
-
-These models predict h-squared (heritability) rather than BETA^2.
-The h-squared predictions must be converted to B values using trait-specific
-formulas. This conversion was previously performed inside
-\code{.estimate_B_pvalue()} but has been moved here to support the
-train/predict separation.
-
-If \code{target_trait} is not provided for a p-value method model, the
-function returns \code{sqrt(h^2)} with a warning (an approximation
-that ignores trait-specific scaling).
-
-\strong{Method Selection for glow_B_model:}
-\itemize{
-\item \code{method = "auto"}: Uses the primary method. If the model was
-trained with a single method, that method is used. If trained with
-"both", uses the method selected at training time by criterion
-comparison (\code{model$comparison$method_selected}).
-\item \code{method = "beta_method"}: Forces the beta method model.
-\item \code{method = "pvalue_method"}: Forces the p-value method model.
-}
+For a model containing both fits, \code{"auto"} reads
+\code{model$comparison$method_selected}, including for older models.
+Individual \code{lm} fits from new training runs carry their method.
+For an older unmarked \code{lm}, \code{"auto"} assumes direct beta.
+Supply \code{method = "pvalue_method"} for an unmarked fit of \eqn{h^2}.
+Prediction takes linear time in the number of target variants for the
+standard models.
 }
 \examples{
 \dontrun{
@@ -132,7 +100,7 @@ B_binary <- predict_B(b_model_pval, new_maf,
 # P-value method with continuous trait conversion
 B_continuous <- predict_B(b_model_pval, new_maf,
                            target_trait = "continuous",
-                           target_SE = 0.5)
+                           target_sd = 0.5)
 }
 
 }

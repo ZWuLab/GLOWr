@@ -26,7 +26,7 @@ test_that("cct_test handles regular p-values correctly", {
 test_that("cct_test handles very small p-values correctly", {
   # Test with very small p-values below threshold
   p_vals_small <- c(1e-20, 1e-18, 0.05)
-  result <- cct_test(p_vals_small, thr.smallp = 1e-15)
+  result <- cct_test(p_vals_small)
 
   # Check output structure
   expect_type(result, "list")
@@ -51,14 +51,9 @@ test_that("cct_test handles very small p-values correctly", {
 test_that("cct_test handles edge case: p-value exactly at small threshold", {
   # Test p-value exactly at threshold
   p_vals <- c(1e-15, 0.05, 0.10)
-  result <- cct_test(p_vals, thr.smallp = 1e-15)
+  result <- cct_test(p_vals)
 
-  # At threshold, should be treated as regular p-value (not small)
-  is.small <- p_vals < 1e-15
-  expect_equal(sum(is.small), 0)
-
-  # Should use standard formula for all
-  expected_cct <- mean(tan(pi * (0.5 - p_vals)))
+  expected_cct <- mean(qcauchy(p_vals, lower.tail = FALSE))
   expect_equal(result$cct, expected_cct, tolerance = 1e-12)
 })
 
@@ -82,7 +77,7 @@ test_that("cct_test truncates large p-values correctly", {
 test_that("cct_test handles edge case: p = 0 (treated as very small)", {
   # P-value of 0 should be handled as very small
   p_vals <- c(0, 0.05, 0.10)
-  result <- cct_test(p_vals, thr.smallp = 1e-15)
+  result <- cct_test(p_vals)
 
   # p=0 is less than threshold, so uses special formula
   is.small <- p_vals < 1e-15
@@ -143,16 +138,12 @@ test_that("cct_test handles all identical p-values", {
 
 test_that("cct_test respects custom threshold parameters", {
   # Test with custom thresholds
-  p_vals <- c(1e-10, 0.05, 0.85)
-  result1 <- cct_test(p_vals, thr.largp = 0.8, thr.smallp = 1e-8)
-  result2 <- cct_test(p_vals, thr.largp = 0.9, thr.smallp = 1e-12)
+  p_vals <- c(0.01, 0.05, 0.85)
+  result1 <- cct_test(p_vals, thr.largp = 0.8)
+  result2 <- cct_test(p_vals, thr.largp = 0.9)
 
   # Results should differ due to different thresholds
   expect_false(isTRUE(all.equal(result1$cct, result2$cct)))
-
-  # With thr.smallp = 1e-8, p=1e-10 is treated as very small
-  # With thr.smallp = 1e-12, p=1e-10 is regular
-  # So CCT statistics should differ
 
   # Both should produce valid p-values
   expect_true(result1$pval_cct >= 0 && result1$pval_cct <= 1)
@@ -174,7 +165,7 @@ test_that("cct_test produces smaller p-value with more significant inputs", {
 test_that("cct_test mixed small and regular p-values computes correctly", {
   # Mix of very small and regular p-values
   p_vals <- c(1e-20, 1e-16, 0.01, 0.05)
-  result <- cct_test(p_vals, thr.smallp = 1e-15)
+  result <- cct_test(p_vals)
 
   # Manually compute with mixed formula
   is.small <- p_vals < 1e-15
@@ -195,26 +186,16 @@ test_that("cct_test handles p-values just above and below small threshold", {
   # P-values straddling the threshold
   thr <- 1e-15
   p_vals <- c(thr * 0.9, thr * 1.1, 0.05)  # One below, one above threshold
-  result <- cct_test(p_vals, thr.smallp = thr)
+  result <- cct_test(p_vals)
 
-  # First p-value should be small, second should not
-  is.small <- p_vals < thr
-  expect_true(is.small[1])
-  expect_false(is.small[2])
-
-  # Should use mixed formula
-  cct_stat <- p_vals
-  cct_stat[!is.small] <- tan((0.5 - p_vals[!is.small]) * pi)
-  cct_stat[is.small] <- 1 / p_vals[is.small] / pi
-  expected_cct <- mean(cct_stat)
-
+  expected_cct <- mean(qcauchy(p_vals, lower.tail = FALSE))
   expect_equal(result$cct, expected_cct, tolerance = 1e-10)
 })
 
 test_that("cct_test numerical stability with extreme values", {
   # Test numerical stability with very extreme values
   p_vals <- c(1e-100, 1e-50, 1e-10, 0.5)
-  result <- cct_test(p_vals, thr.smallp = 1e-15)
+  result <- cct_test(p_vals)
 
   # First two values are very small (< 1e-15), third is 1e-10 which is > 1e-15
   is.small <- p_vals < 1e-15

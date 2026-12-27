@@ -20,11 +20,9 @@
 
 #' Build a Per-Variant Drill-down Data Frame from a Region Evidence Packet
 #'
-#' Builds the flat per-region drill-down data.frame from one region's evidence
-#' packet: one row per post-Component-3-filter raw variant, with unit-level
-#' fields repeated across the variants composing the same post-collapse test
-#' unit and \code{NA} in the unit-level + weight columns for LD-removed
-#' variants.
+#' Returns one row per variant that passed the initial filters. Variants
+#' collapsed into one test unit share that unit's results. Variants removed
+#' by LD filtering have missing unit results and weights.
 #'
 #' @details
 #' Per-variant identity/metadata (\code{rsid}, \code{chr}, \code{pos},
@@ -39,12 +37,11 @@
 #' unit's components, \code{NA} for LD-removed rows. The number of
 #' \code{weight_<scheme>} columns follows \code{rownames(e$test_units$weights)}.
 #'
-#' @param e One region's evidence-packet entry, i.e. the value of
-#'   \code{evidence_chr\{N\}.rds[[label]]} as produced by the per-chr/-chunk
-#'   GLOW runner. Required sub-objects:
+#' @param e The \code{evidence} returned by \code{\link{glow_region_test}}
+#'   with \code{return_evidence = TRUE}. Required fields:
 #'   \describe{
-#'     \item{\code{e$post_filter}}{data.frame, one row per post-Component-3 raw
-#'       variant. Required columns: \code{variant_id} (integer), \code{chr},
+#'     \item{\code{e$post_filter}}{Data frame with one row per variant before
+#'       LD filtering. Required columns: \code{variant_id} (integer), \code{chr},
 #'       \code{pos} (integer), \code{ref}, \code{alt} (character), \code{MAF},
 #'       \code{MAC} (numeric), \code{ld_kept} (logical), \code{collapse_group}
 #'       (integer index into \code{e$test_units}, \code{NA} when
@@ -63,13 +60,21 @@
 #'       binary-trait-only fields).}
 #'   }
 #'
-#' @return A data.frame with \code{nrow == n_after_filter} rows. Column count is
-#'   ~31 (exact width depends on the scheme count via
-#'   \code{rownames(e$test_units$weights)}). Row order matches the order of
-#'   \code{e$post_filter} (genomic order within the region).
+#' @param score_output The default \code{"unit"} returns the scores of the
+#'   test units only. \code{"minor"} also appends, for each variant, the
+#'   allele and score columns that \code{\link{marginal_scan}} writes with
+#'   \code{score_output = "minor"}. It needs evidence of diploid, biallelic
+#'   variants written by GLOWr 0.4.0 or later, which records the counted
+#'   allele and the score multiplier. The appended scores are missing for a
+#'   removed variant and for a member of a collapsed group, and the other
+#'   columns still describe test units.
+#' @return A data frame in the order of \code{e$post_filter}, with one
+#'   weight column per scheme. The \code{"minor"} option also includes
+#'   \code{variant_id} and the allele and score columns described above.
 #'
 #' @export
-glow_drilldown_df <- function(e) {
+glow_drilldown_df <- function(e, score_output = c("unit", "minor")) {
+  score_output <- match.arg(score_output)
   pf <- e$post_filter
   tu <- e$test_units
   unit_idx <- pf$collapse_group   # NA for ld_kept = FALSE
@@ -110,7 +115,7 @@ glow_drilldown_df <- function(e) {
     stringsAsFactors = FALSE
   )
 
-  cbind(
+  result <- cbind(
     data.frame(
       rsid              = if (!is.null(pf$rsid)) pf$rsid else NA_character_,
       chr               = pf$chr,
@@ -135,6 +140,19 @@ glow_drilldown_df <- function(e) {
     ),
     weights_df
   )
+  if (score_output == "unit") return(result)
+  if (is.null(e$z_scale) || is.null(pf$flipped_from_ref) || is.null(pf$counted_frequency)) {
+    stop("score_output = \"minor\" requires evidence written by GLOWr 0.4.0 or later, ",
+         "which records the counted allele and the score multiplier.")
+  }
+  # The columns above describe the tested unit. Only a singleton unit
+  # supplies a SNP statistic. Do not attribute a joint score to its members.
+  singleton <- !is.na(unit_idx) & !unit_is_collapsed & unit_n_components == 1L
+  z <- ifelse(singleton, Z_standard / e$z_scale, NA_real_)
+  spa <- ifelse(singleton, Z_SPA / e$z_scale, NA_real_)
+  cbind(result, variant_id = pf$variant_id,
+        .minor_score_fields(pf$ref, pf$alt, pf$flipped_from_ref,
+                            pf$counted_frequency, z, spa, e$z_scale))
 }
 
 

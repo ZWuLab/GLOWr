@@ -49,12 +49,13 @@
 #'   medians for NA imputation (optional). From
 #'   \code{\link{compute_annotation_medians}}. When provided, NA annotation
 #'   values are imputed with these medians instead of per-gene column medians.
-#' @param ld_threshold Numeric. Absolute-correlation threshold for LD pruning
-#'   (default \code{glow_preprocessing_defaults()$ld_threshold}, 0.9).
+#' @param ld_threshold Absolute Pearson correlation cutoff in (0, 1].
+#'   A value of 1 (default) skips pairwise pruning. Smaller values prune
+#'   pairs with \eqn{|r|} strictly above the cutoff.
+#' @param remove_lindep Remove linearly dependent columns after pairwise
+#'   pruning (default TRUE). See \code{\link{filter_variants_ld}}.
 #' @param ld_prefer_keep Character (default "lower_maf"). Tie-breaking for LD
 #'   pruning: "lower_maf", "higher_maf", or "first".
-#' @param remove_lindep Logical (default TRUE). Remove linearly dependent
-#'   columns via QR decomposition.
 #' @param mac_threshold Integer. MAC threshold for rare variant collapsing: variants
 #'   with MAC strictly below it are collapsed (default
 #'   \code{glow_preprocessing_defaults()$mac_threshold}, 10). Set to 0 to disable collapsing.
@@ -64,6 +65,11 @@
 #' @param max_group_size Numeric (default Inf). Maximum variants per collapsed
 #'   group.
 #' @param verbose Integer (default 1). Verbosity level.
+#' @param target_trait Target outcome type, \code{"binary"} or \code{"continuous"}.
+#'   For a model fitted from p-values, supply the corresponding sample statistic
+#'   below. \code{\link{glow_region_test}} supplies these automatically.
+#' @param target_case_prop Case fraction in the analyzed binary sample.
+#' @param target_sd Sample standard deviation of the continuous phenotype.
 #'
 #' @return A \code{glow_input} S3 object (see Details), or NULL if too few
 #'   variants remain after filtering.
@@ -138,10 +144,30 @@ prepare_glow_input <- function(variant_set,
                                mac_threshold = glow_preprocessing_defaults()$mac_threshold,
                                collapse_method = glow_preprocessing_defaults()$collapse_method,
                                max_group_size = Inf,
-                               verbose = 1) {
+                               verbose = 1,
+                               target_case_prop = NULL, target_trait = NULL,
+                               target_sd = NULL) {
+  .validate_ld_settings(ld_threshold, remove_lindep)
 
   # ---- 1. Validate inputs ----
   .validate_prepare_inputs(variant_set, B, B_func, B_model, PI, PI_models)
+  if (is.null(target_trait)) {
+    if (!is.null(target_case_prop)) target_trait <- "binary"
+    if (!is.null(target_sd)) target_trait <- "continuous"
+  }
+  if (!is.null(target_trait) && (is.null(B_model) ||
+      length(target_trait) != 1L || !target_trait %in% c("binary", "continuous"))) {
+    stop("target_trait requires a B_model and a binary or continuous trait.")
+  }
+  if (!is.null(target_sd) && (!identical(target_trait, "continuous") ||
+      !is.numeric(target_sd) || length(target_sd) != 1L || !is.finite(target_sd) || target_sd <= 0)) {
+    stop("target_sd requires a continuous B_model target and a positive sample SD.")
+  }
+  if (!is.null(target_case_prop) &&
+      (!identical(target_trait, "binary") || !is.numeric(target_case_prop) || length(target_case_prop) != 1L ||
+       !is.finite(target_case_prop) || target_case_prop <= 0 || target_case_prop >= 1)) {
+    stop("target_case_prop requires a B_model and a finite case fraction in (0, 1).")
+  }
 
   # ---- 2. Extract data from variant set ----
   G <- variant_set$G
@@ -175,7 +201,9 @@ prepare_glow_input <- function(variant_set,
     B_vec <- B_func(maf)
   } else {
     # Compute B from trained model
-    B_vec <- predict_B(B_model, target_MAF = maf)
+    B_vec <- predict_B(B_model, target_MAF = maf,
+                       target_trait = target_trait, target_sd = target_sd,
+                       target_case_prop = target_case_prop)
   }
 
   # Validate B_vec output

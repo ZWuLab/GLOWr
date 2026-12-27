@@ -1,7 +1,7 @@
 ########## Tests for Enhanced Model Selection in get_B ##########
 #
 # This file contains tests for the enhanced model selection features:
-# - selection_criterion parameter (R2, adj_R2, CV_R2)
+# - selection_criterion parameter (LOOCV_MSE, R2, adj_R2, CV_R2)
 # - Tests that AIC/BIC produce informative errors
 # - custom_models parameter
 # - return_all functionality in select_best_model()
@@ -19,7 +19,7 @@ test_that("select_best_model works with all valid criteria including adj_R2", {
   BETA <- sqrt(0.5 * MAF * (1 - MAF)) + rnorm(100, 0, 0.01)
   Y <- BETA^2
 
-  # Test R2 criterion (default) - suppress output
+  # Test legacy R2 criterion
   model_r2 <- select_best_model(MAF, Y, criterion = "R2", verbose = FALSE)
   expect_s3_class(model_r2, "lm")
   expect_true(summary(model_r2)$r.squared > 0)
@@ -152,21 +152,63 @@ test_that("CV_R2 criterion works with small samples", {
 })
 
 
-test_that("CV_R2 falls back to R2 if all CV calculations fail", {
-  # This is hard to trigger naturally, but we can test the logic exists
-  # by examining the code path indirectly
-  set.seed(222)
+test_that("a missing validation score never triggers a change of criterion", {
+  # Deleting the last row leaves a constant predictor for every standard fit.
+  X <- c(0.1, 0.1, 0.1, 0.4)
+  Y <- c(0.2, 0.1, 0.7, 0.8)
+  expect_error(select_best_model(X, Y, verbose = FALSE), "finite LOOCV_MSE")
+  expect_error(select_best_model(X, Y, "CV_R2", verbose = FALSE), "finite CV_R2")
+})
 
-  MAF <- runif(20, 0.01, 0.5)
-  Y <- MAF^2 + abs(rnorm(20, 0, 0.001))
 
-  # Should complete without error even if some CV calcs might fail
-  expect_no_error({
-    model_cv <- select_best_model(MAF, Y, criterion = "CV_R2")
-  })
+test_that("LOOCV_MSE agrees with independent refits for every transformation", {
+  # Include both a negative held-out prediction of Y and a custom log model.
+  X <- c(.012, .02, .03, .06, .09, .15, .18, .23, .35, .42)
+  Y <- c(.82, .27, .32, .24, .07, .12, .08, .06, .03, .05)
+  dat <- data.frame(X, Y, fX = X * (1 - X), logX = log(X),
+                    logfX = log(X * (1 - X)), logY = log(Y))
+  selection <- select_best_model(X, Y, return_all = TRUE, verbose = FALSE,
+                                 custom_models = list(log(Y) ~ poly(X, 2)))
+  info <- selection$all_models_info
+  expect_identical(info$criterion_used, "LOOCV_MSE")
+  expect_length(info$models, 9L)
+  errors <- vapply(info$models, function(candidate) {
+    predicted <- vapply(seq_along(Y), function(i) {
+      fit <- lm(candidate$formula, data = dat[-i, ])
+      predict(fit, newdata = dat[i, , drop = FALSE])
+    }, numeric(1))
+    if (identical(candidate$formula[[2L]], quote(Y))) {
+      magnitudes <- sqrt(abs(predicted))
+    } else {
+      magnitudes <- sqrt(exp(predicted))
+    }
+    mean((magnitudes - sqrt(Y))^2)
+  }, numeric(1))
+  expect_equal(info$summary_table$LOOCV_MSE, unname(errors), tolerance = 1e-10)
+  expect_equal(selection$best_name, names(errors)[which.min(errors)])
+  expect_false(which.max(info$summary_table$R2) == which.min(errors))
+})
 
-  model_cv <- select_best_model(MAF, Y, criterion = "CV_R2")
-  expect_s3_class(model_cv, "lm")
+
+test_that("invalid folds cannot win and custom responses must be invertible", {
+  X <- seq(.02, .42, length.out = 10)
+  Y <- exp(sin(1:10))
+  custom <- list(singleton = Y ~ I(X > .4), singular = Y ~ X + I(2 * X))
+  out <- select_best_model(X, Y, custom_models = custom, return_all = TRUE, verbose = FALSE)
+  tab <- out$all_models_info$summary_table
+  expect_true(all(is.na(tab$LOOCV_MSE[9:10])))
+  expect_true(all(!tab$is_best[9:10]))
+  expect_error(select_best_model(X, Y, custom_models = list(sqrt(Y) ~ X)), "predict Y")
+  expect_error(select_best_model(X, Y, custom_models = list(Y ~ X + logY)), "predict Y")
+
+  # Deleting the extreme observation extrapolates to a log magnitude that
+  # overflows even though the full fit and its held-out linear predictor exist.
+  X <- c(.01, .011, .012, .013, .4)
+  Y <- c(1, 100, 10000, 1000000, 1)
+  tab <- select_best_model(X, Y, return_all = TRUE, verbose = FALSE)$all_models_info$summary_table
+  expect_true(is.na(tab$LOOCV_MSE[5]))
+  expect_true(is.finite(tab$CV_R2[5]))
+  expect_true(is.finite(tab$LOOCV_MSE[tab$is_best]))
 })
 
 
@@ -553,35 +595,14 @@ test_that("get_B validates custom_models parameter", {
 
 # ========== Integration Tests ==========
 
-test_that("Enhanced model selection maintains backward compatibility", {
-  set.seed(555)
-
-  # Training and target data
-  training_MAF <- runif(50, 0.01, 0.3)
-  training_BETA <- sqrt(training_MAF * (1 - training_MAF)) * 0.2
-  target_MAF <- runif(10, 0.01, 0.5)
-
-  # Default behavior (should use R2)
-  B_default <- get_B(
-    training_trait = "binary",
-    training_MAF = training_MAF,
-    training_BETA = training_BETA,
-    target_trait = "binary",
-    target_MAF = target_MAF
-  )
-
-  # Explicit R2
-  B_r2 <- get_B(
-    training_trait = "binary",
-    training_MAF = training_MAF,
-    training_BETA = training_BETA,
-    target_trait = "binary",
-    target_MAF = target_MAF,
-    selection_criterion = "R2"
-  )
-
-  # Should give same results
-  expect_equal(B_default, B_r2)
+test_that("get_B defaults to leave-one-out error on magnitudes", {
+  maf <- seq(.01, .44, length.out = 10)
+  beta <- sqrt(exp(sin(1:10)))
+  result <- get_B("binary", maf, beta, target_trait = "binary", target_MAF = maf,
+                  return_full = TRUE, show_model_selection = FALSE)
+  expect_identical(result$model$selection_criterion, "LOOCV_MSE")
+  expected <- select_best_model(maf, beta^2, criterion = "LOOCV_MSE", verbose = FALSE)
+  expect_equal(result$B, predict_B(expected, maf))
 })
 
 

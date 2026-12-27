@@ -345,6 +345,21 @@ test_that("m=2 (minimal multi-variant) produces valid 16-row results", {
 # 4. INTEGRATION: glow_test result structure, names, and values
 # ==============================================================================
 
+# The approximation can still give an exact one in an individual row.
+.expect_upper_endpoint <- function(stat, p, details) {
+  expect_true(all(is.finite(stat)))
+  expect_equal(details$cct_input_cap, .999)
+  bsf <- mean(qcauchy(pmin(p[1:13], .999), lower.tail = FALSE))
+  expect_equal(unname(stat[14]), bsf)
+  expect_equal(unname(stat[16]), unname((13 * bsf + stat[15]) / 14))
+  expect_true(all(p[c(14,16)] < 1))
+  affected <- which(p[1:13] == 1)
+  expect_gt(length(affected), 0L)
+  expect_equal(names(details$cct_endpoints$components),
+               names(details$effective_omnibus_weights)[affected])
+  expect_true(all(details$cct_endpoints$components == 1))
+}
+
 test_that("glow_test omni returns valid complete results", {
   td <- .make_test_data(m = 10, seed = 4001)
 
@@ -355,7 +370,7 @@ test_that("glow_test omni returns valid complete results", {
 
   # All valid
   expect_true(all(result$pvalues >= 0 & result$pvalues <= 1))
-  expect_true(all(is.finite(result$statistics)))
+  .expect_upper_endpoint(result$statistics, result$pvalues, result$raw$omni)
 
   # GLOW_Omni is the last entry
   expect_equal(names(result$pvalues)[16], "GLOW_Omni")
@@ -443,7 +458,7 @@ test_that("run_bsf_tests produces valid results across seed=5002 (m=15)", {
 
   expect_equal(nrow(result$PVAL), 16)
   expect_true(all(result$PVAL >= 0 & result$PVAL <= 1))
-  expect_true(all(is.finite(result$STAT)))
+  .expect_upper_endpoint(result$STAT[, 1], result$PVAL[, 1], result)
 })
 
 
@@ -475,7 +490,7 @@ test_that("run_bsf_tests produces valid results across seed=5004 (m=5, small)", 
 
   expect_equal(nrow(result$PVAL), 16)
   expect_true(all(result$PVAL >= 0 & result$PVAL <= 1))
-  expect_true(all(is.finite(result$STAT)))
+  .expect_upper_endpoint(result$STAT[, 1], result$PVAL[, 1], result)
 })
 
 

@@ -52,9 +52,9 @@
 #' they are weighted. See \code{\link{default_test_specs}} for the format.
 #'
 #' **Single-Variant Handling**:
-#' When only one variant remains (\code{p = 1}), all variant-set tests reduce
-#' to the marginal single-SNV test. The marginal p-value is assigned to all
-#' output slots, with names derived from \code{generate_test_names()}.
+#' When only one variant remains (\code{p = 1}), the individual set tests
+#' report the marginal probability. The CCT rows apply the same upper
+#' limit of 0.999 as in multi-variant sets.
 #'
 #' @param marg_score_stats List from \code{\link{compute_score_stats}} or
 #'   \code{\link{getZ_marg_score}}, containing \code{Zscores}, \code{M_Z},
@@ -83,6 +83,8 @@
 #'   \code{n_schemes x 1} matrix of 1s with the schema's scheme rownames so
 #'   downstream consumers can rely on a uniform shape.
 #' @param verbose Integer. Verbosity level (default 1). Set to 0 for silence.
+#' @param omnibus_weights Relative weights in the final CCT. See
+#'   \code{\link{resolve_omnibus_weights}} for names, formulas and examples.
 #' @param ... Additional arguments passed to underlying test functions
 #'   (e.g., \code{method}, \code{nsim} for GFisher).
 #'
@@ -145,9 +147,10 @@ glow_test <- function(marg_score_stats, B, PI,
                       include_snv_cct = TRUE,
                       return_weights = FALSE,
                       verbose = 1,
-                      ...) {
+                      ..., omnibus_weights = "equal") {
 
   # ------ Step 1: Validate inputs ------
+  .check_omnibus_args(omnibus_weights, include_snv_cct && "omni" %in% tests, names(list(...)))
   .validate_glow_test_inputs(marg_score_stats, B, PI, tests)
 
   p <- length(marg_score_stats$Zscores)
@@ -164,13 +167,15 @@ glow_test <- function(marg_score_stats, B, PI,
     all_names <- generate_test_names(specs, include_snv_cct = include_snv_cct)
     glow_names <- paste0("GLOW_", .strip_df_prefix(all_names))
 
-    # All p-values are the marginal p-value
+    # Start with the original marginal value, then fill in the CCT rows.
     pvalues <- stats::setNames(rep(marginal_pval, length(glow_names)),
                                glow_names)
 
     # Statistics: use the spec's g(Z) for each family, CCT stat for
     # omnibus rows. Build a lookup from family name to g(Z) value.
-    cct_stat <- tan((0.5 - marginal_pval) * pi)
+    cct <- cct_test(marginal_pval)
+    cct_stat <- cct$cct
+    pvalues[!startsWith(all_names, "df_")] <- cct$pval_cct
     family_gZ <- vapply(specs, function(s) {
       s$g(Z)
     }, numeric(1))
@@ -207,6 +212,23 @@ glow_test <- function(marg_score_stats, B, PI,
       raw = list(single_variant = TRUE, Z = Z, marginal_pval = marginal_pval)
     )
 
+    if ("omni" %in% tests && include_snv_cct) {
+      components <- glow_names[startsWith(all_names, "df_")]
+      sv_result$raw$omni <- list(
+        cct_input_cap = .glow_cct_cap,
+        omnibus_weights = omnibus_weights,
+        effective_omnibus_weights = .resolve_weights(omnibus_weights, components)
+      )
+      if (marginal_pval %in% c(0, 1)) {
+        w <- sv_result$raw$omni$effective_omnibus_weights
+        selected <- components[w[components] > 0]
+        units <- if (w[["GLOW_SNV_CCT"]] > 0) c("1" = unname(marginal_pval)) else numeric()
+        sv_result$raw$omni$cct_endpoints <- list(
+          components = stats::setNames(rep(marginal_pval, length(selected)), selected),
+          units = units
+        )
+      }
+    }
     if (isTRUE(return_weights) && "omni" %in% tests) {
       # Build a uniform-shape weight matrix (n_schemes x 1) of 1s with rownames
       # matching the per-family schemes that run_bsf_tests would emit. We
@@ -235,7 +257,7 @@ glow_test <- function(marg_score_stats, B, PI,
                            test_specs = specs,
                            include_snv_cct = include_snv_cct,
                            return_weights = return_weights,
-                           ...)
+                           ..., omnibus_weights = omnibus_weights)
 
     # Name-based extraction: strip df_X_ prefix, add GLOW_ prefix
     raw_names <- rownames(raw$omni$PVAL)

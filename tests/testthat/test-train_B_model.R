@@ -408,7 +408,7 @@ test_that("train_B_model beta method with binary trait returns glow_B_model", {
   expect_equal(result$training_data$trait, "binary")
 
   # Selection criterion
-  expect_equal(result$selection_criterion, "R2")
+  expect_equal(result$selection_criterion, "LOOCV_MSE")
 
   # Comparison should be empty (single method)
   expect_null(result$comparison$method_selected)
@@ -542,19 +542,13 @@ test_that("train_B_model both methods populates comparison", {
   expect_false(is.null(result$all_models_info$beta_method))
   expect_false(is.null(result$all_models_info$pvalue_method))
 
-  # Comparison should be populated
-  expect_equal(result$comparison$selection_criterion, "R2")
-  expect_true(is.numeric(result$comparison$criterion_beta_method))
-  expect_true(is.numeric(result$comparison$criterion_pvalue_method))
-  expect_true(result$comparison$method_selected %in%
-                c("beta_method", "pvalue_method"))
-
-  # The selected method should be the one with higher criterion value
-  if (result$comparison$criterion_beta_method >
-      result$comparison$criterion_pvalue_method) {
-    expect_equal(result$comparison$method_selected, "beta_method")
-  } else {
-    expect_equal(result$comparison$method_selected, "pvalue_method")
+  expect_identical(result$comparison$selection_criterion, "LOOCV_MSE")
+  expect_identical(result$comparison$method_selected, "pvalue_method")
+  for (key in names(result$models)) {
+    tab <- result$all_models_info[[key]]$summary_table
+    expect_equal(result$comparison[[paste0("criterion_", key)]],
+                 tab$LOOCV_MSE[tab$is_best])
+    expect_equal(which(tab$is_best), which.min(tab$LOOCV_MSE))
   }
 })
 
@@ -618,7 +612,7 @@ test_that("auto with only P+N selects pvalue_method", {
 })
 
 
-test_that("auto with BETA + P + same trait selects both", {
+test_that("auto keeps both fits and prefers the p-value fit", {
   td <- .make_training_data()
 
   result <- train_B_model(
@@ -635,6 +629,48 @@ test_that("auto with BETA + P + same trait selects both", {
   expect_equal(result$method_used, "both")
   expect_true(inherits(result$models$beta_method, "lm"))
   expect_true(inherits(result$models$pvalue_method, "lm"))
+  expect_identical(result$comparison$method_selected, "pvalue_method")
+})
+
+
+test_that("auto and both use only suitable training data and honor explicit beta", {
+  td <- .make_training_data(12)
+  fit <- function(method, beta = td$BETA, p = td$P, n = td$N) {
+    train_B_model("binary", td$MAF, beta, training_P = p, training_N = n,
+                  method = method, show_model_selection = FALSE, verbose = 0)
+  }
+  for (method in c("auto", "both")) {
+    expect_identical(fit(method, n = NULL)$method_used, "beta_method")
+    expect_identical(fit(method, n = 0)$method_used, "beta_method")
+    expect_identical(fit(method, p = rep(NA_real_, 12))$method_used, "beta_method")
+    expect_identical(fit(method, beta = rep(0, 12))$method_used, "pvalue_method")
+    expect_identical(fit(method, beta = NULL)$method_used, "pvalue_method")
+    expect_identical(fit(method, beta = rep(NA, 12))$method_used, "pvalue_method")
+  }
+  expect_identical(fit("beta")$method_used, "beta_method")
+  expect_error(fit("pvalue", n = Inf), "training_N")
+  expect_error(fit("pvalue", n = td$N[-1]), "same length")
+  expect_error(fit("pvalue", p = td$P[-1]), "same length")
+})
+
+
+test_that("each method uses its own rows and outliers retain source indices", {
+  td <- .make_training_data(12)
+  td$P[1] <- NA_real_
+  td$N[2] <- NA_real_
+  td$BETA[3] <- NA_real_
+  td$BETA[6] <- 100
+  result <- train_B_model(
+    "binary", td$MAF, td$BETA, training_P = td$P, training_N = td$N,
+    method = "both", outlier_method = "biological",
+    biological_rules = list(large = list(maf_min = 0, effect_max = 100)),
+    show_model_selection = FALSE, verbose = 0
+  )
+  expect_equal(result$all_models_info$pvalue_method$training_data$X, td$MAF[-(1:2)])
+  expect_equal(result$all_models_info$beta_method$training_data$X, td$MAF[-3])
+  expect_equal(result$training_summary$n_used, 10)
+  expect_equal(result$outliers$beta_method$indices, 6)
+  expect_identical(names(result$outliers$beta_method$reasons), "6")
 })
 
 
@@ -998,7 +1034,7 @@ test_that("print.glow_B_model output contains expected strings", {
   expect_true(grepl("Method", output))
   expect_true(grepl("Beta Method", output))
   expect_true(grepl("Selection criterion", output))
-  expect_true(grepl("R2", output))
+  expect_true(grepl("LOOCV_MSE", output))
   expect_true(grepl("binary", output))
   expect_true(grepl("Variants", output))
   expect_true(grepl("R-squared", output))
@@ -1176,14 +1212,11 @@ test_that("train_B_model handles all identical BETA values", {
 test_that("train_B_model with single training_N value (scalar)", {
   td <- .make_training_data()
 
-  # Pass N as a single value (should be recycled or used directly)
-  # Note: the function expects N as a vector of same length as MAF,
-  # but a constant N vector is a common use case
   result <- train_B_model(
     training_trait = "binary",
     training_MAF = td$MAF,
     training_P = td$P,
-    training_N = rep(5000, length(td$MAF)),
+    training_N = 5000,
     method = "pvalue",
     show_model_selection = FALSE,
     verbose = 0
@@ -1377,4 +1410,44 @@ test_that("glow_B_model structure is complete and well-formed", {
   expect_true("criterion_beta_method" %in% names(result$comparison))
   expect_true("criterion_pvalue_method" %in% names(result$comparison))
   expect_true("method_selected" %in% names(result$comparison))
+})
+
+test_that("an unscorable partial column cannot displace a usable method", {
+  maf <- c(rep(.01, 4), .02, .03, .06, .1, .3, .4)
+  beta <- seq(.1, .6, length.out = length(maf))
+  p <- rev(beta) / 100
+  partial <- function(x) replace(x, maf > .01, NA_real_)
+  fit <- function(b, pv, method) {
+    train_B_model("binary", maf, b, training_P = pv, training_N = 1000,
+                  method = method, show_model_selection = FALSE, verbose = 0)
+  }
+  for (method in c("auto", "both")) {
+    expect_warning(a <- fit(partial(beta), p, method), "Skipping beta_method")
+    expect_identical(a$method_used, "pvalue_method")
+    expect_warning(b <- fit(beta, partial(p), method), "Skipping pvalue_method")
+    expect_identical(b$method_used, "beta_method")
+  }
+  expect_error(fit(partial(beta), p, "beta"), "finite LOOCV_MSE")
+  expect_error(fit(beta, partial(p), "pvalue"), "finite LOOCV_MSE")
+})
+
+test_that("the p-value method fits h^2 = Z^2 / (2 N q (1 - q)), and predict_B scales h to the target", {
+  set.seed(31)
+  maf <- runif(30, 0.01, 0.4)
+  p <- 10^-runif(30, 3, 12)
+  n <- round(runif(30, 2e4, 8e4))
+  model <- train_B_model("binary", training_MAF = maf, training_P = p, training_N = n,
+                         method = "pvalue", show_model_selection = FALSE, verbose = 0)
+  # The response of the fit is the squared standardized magnitude of each training row.
+  h2 <- qchisq(p, df = 1, lower.tail = FALSE) / (2 * n * maf * (1 - maf))
+  expect_equal(model$all_models_info$pvalue_method$training_data$Y, h2)
+
+  # A continuous target of unit SD returns h itself. The conversions multiply it by the
+  # phenotype SD, or divide it by sqrt(c (1 - c)) for a binary target with case fraction c.
+  target <- c(0.02, 0.1, 0.3)
+  h <- predict_B(model, target, target_trait = "continuous", target_sd = 1)
+  expect_true(all(is.finite(h) & h > 0))
+  expect_equal(predict_B(model, target, target_trait = "continuous", target_sd = 3), 3 * h)
+  expect_equal(predict_B(model, target, target_trait = "binary", target_case_prop = 0.25),
+               h / sqrt(0.25 * 0.75))
 })

@@ -16,7 +16,7 @@ get_B(
   target_SE = NULL,
   target_case_prop = NULL,
   method = "auto",
-  selection_criterion = "R2",
+  selection_criterion = "LOOCV_MSE",
   custom_models = NULL,
   outlier_method = "none",
   outlier_action = "flag",
@@ -24,7 +24,8 @@ get_B(
   biological_rules = NULL,
   show_model_selection = TRUE,
   return_full = FALSE,
-  verbose = 1
+  verbose = 1,
+  target_sd = NULL
 )
 }
 \arguments{
@@ -52,43 +53,28 @@ small p-values (e.g., from GWAS) to avoid numerical underflow. For example,
 if p = 1e-300, use training_P_mlog10 = 300. Either training_P OR
 training_P_mlog10 should be provided (not both) for p-value method}
 
-\item{training_N}{Numeric vector of sample sizes from training data. Required
-for p-value/Z-score method}
+\item{training_N}{Positive sample sizes for the p-value method. Supply one
+value for all variants or a vector aligned with \code{training_MAF}.}
 
-\item{target_trait}{Character string or NULL, trait type of target data.
-Must be either "binary", "continuous", or NULL (default). For the beta
-method, target_trait can be omitted if you are confident that training
-and target data share the same trait type. For the p-value method,
-target_trait is required. When NULL, appropriate warnings will be issued
-to ensure scientific validity}
+\item{target_trait}{\code{"binary"} or \code{"continuous"}. Required for
+the p-value method. Defaults to the training type for direct beta.}
 
-\item{target_MAF}{Numeric vector of minor allele frequencies from target
-data for which to predict effect sizes. Values should be in (0, 0.5].
-Values > 0.5 are automatically folded to 1 - MAF with a warning}
+\item{target_MAF}{Numeric vector of target minor allele frequencies in
+(0, 0.5]. Larger frequencies are folded with a warning.}
 
-\item{target_SE}{Numeric vector of standard errors from target data.
-Required when target_trait == "continuous" for p-value/Z-score method}
+\item{target_SE}{Deprecated alias for \code{target_sd}. Supply the phenotype SD.}
 
-\item{target_case_prop}{Numeric value or vector specifying the proportion of
-cases in the target case-control study. This is calculated as:
-number_of_cases / (number_of_cases + number_of_controls).
-For example, in a balanced study with 500 cases and 500 controls,
-target_case_prop = 500/1000 = 0.5.
-IMPORTANT: This is NOT the population disease prevalence. For a rare disease
-with 0.1\\% population prevalence, a typical balanced case-control study would
-have target_case_prop = 0.5, not 0.001.
-Required when target_trait == "binary" for p-value/Z-score method.
-Values must be in (0, 1)}
+\item{target_case_prop}{Study case fraction in (0, 1) for a binary target
+with the p-value method. Supply one value or one per target variant.}
 
-\item{method}{Character string specifying which method to use: "auto" (default),
-"beta", "pvalue", or "both". "auto" uses both methods when same trait and
-beta available, otherwise uses pvalue method. "both" runs both methods for
-comparison when both are applicable}
+\item{method}{\code{"auto"} (default) and \code{"both"} fit the available
+methods and prefer p-values with sample sizes. Use \code{"beta"} or
+\code{"pvalue"} to require just one method.}
 
-\item{selection_criterion}{Character string specifying model selection
-criterion: "R2" (default), "adj_R2", or "CV_R2". See
-\code{\link{select_best_model}} for detailed guidance. Note: "CV" is
-deprecated, use "CV_R2" instead}
+\item{selection_criterion}{Criterion for selecting a curve within each
+method. The default \code{"LOOCV_MSE"} minimizes mean squared error
+on held-out magnitudes. For the R-squared criteria (\code{"R2"},
+\code{"adj_R2"}, and \code{"CV_R2"}), see \code{\link{select_best_model}}.}
 
 \item{custom_models}{Optional list of custom model formulas to include in
 candidate model set. Each element should be a formula object (e.g.,
@@ -120,6 +106,9 @@ object of class \code{glow_B_estimate}}
 
 \item{verbose}{Integer controlling verbosity: 0=silent, 1=warnings (default),
 2=info messages, 3=debug output}
+
+\item{target_sd}{Supply this argument by name. Positive finite scalar giving the target phenotype sample
+SD for a continuous target with the p-value method.}
 }
 \value{
 If \code{return_full = FALSE} (default): Numeric vector of predicted
@@ -138,7 +127,7 @@ models, outlier info, training data, and training-time comparison}
 \item{target_summary}{List with n_predictions, trait_type, MAF_range}
 }
 
-When both methods were used, the \code{model$comparison} field is
+When both predictions are available, the \code{model$comparison} field is
 augmented with prediction-based comparison statistics (correlation,
 RMSE, percent difference).
 }
@@ -150,8 +139,8 @@ wrapper around \code{\link{train_B_model}} (training) and
 
 Two estimation methods are supported: (1) direct beta method using effect
 sizes, and (2) p-value/Z-score method using trait-independent h-squared.
-When both are applicable, the function compares them and selects the
-better-fitting model as the primary result.
+When both are available the p-value prediction is primary. The beta
+prediction requires matching trait types and measurement units.
 
 For workflows that train once and predict many times (e.g., per-chromosome
 analysis), use \code{\link{train_B_model}} and \code{\link{predict_B}}
@@ -167,47 +156,17 @@ This function is a convenience wrapper equivalent to:
 For "train once, predict many times" workflows, call
 \code{\link{train_B_model}} and \code{\link{predict_B}} separately.
 
-\strong{Two Estimation Methods:}
+The direct beta method fits squared coefficients, and the p-value
+method fits \eqn{h^2(q)=Z^2/(2Nq(1-q))} at MAF \eqn{q}. The default
+criterion in \code{\link{select_best_model}} compares held-out magnitudes
+within each method. Only the p-value method converts the fitted magnitude
+to target units, using the target phenotype SD or case fraction as
+described in \code{\link{predict_B}}.
 
-\strong{Method 1: Direct Beta Method}
-\itemize{
-\item Uses training_BETA values directly
-\item Fits regression model: \eqn{BETA^2 \sim f(MAF)}
-\item Best when training and target have the same trait type
-\item Provides most direct relationship between MAF and effect size
-}
-
-\strong{Method 2: P-value/Z-score Method}
-\itemize{
-\item Converts p-values to Z-squared using inverse chi-squared CDF
-\item Calculates trait-independent function:
-\eqn{h^2(q) = Z^2 / (2 * N * q * (1-q))}
-\item Fits regression model: \eqn{h^2 \sim f(MAF)}
-\item Converts back to trait-specific B:
-\itemize{
-\item Continuous: \eqn{B = h(q) * SE}
-\item Binary: \eqn{B = h(q) / \sqrt{p_0 * (1-p_0)}}
-where \eqn{p_0} is the case proportion in the case-control study
-}
-\item Can transfer information between different trait types
-}
-
-\strong{Method Selection Logic:}
-\itemize{
-\item method="auto" (default): Uses "both" if same trait + BETA available,
-else "pvalue"
-\item method="beta": Only direct beta method (requires training_BETA)
-\item method="pvalue": Only p-value/Z-score method (requires
-training_P/training_N)
-\item method="both": Runs both methods for comparison
-}
-
-\strong{Primary Method Selection (when method="both"):}
-
-When both methods are run, the function selects the better method
-as primary based on model quality. The method with the higher
-selection_criterion value (R2/adj_R2/CV_R2) is chosen. The comparison
-is done on the training data models (BETA^2 vs h^2).
+If both fits are available but the target trait type differs from the
+training trait type, the full result retains both fits and reports only
+the p-value prediction. A direct beta prediction assumes compatible
+coefficient units, which the caller must verify.
 
 \strong{Outlier Detection:}
 

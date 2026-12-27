@@ -432,3 +432,147 @@ test_that("min_p_SPA is NA for a continuous trait (no SPA channel)", {
   expect_true(is.na(res$result$min_p_SPA))
   expect_false(is.na(res$result$min_p_standard))
 })
+
+test_that("opt-in score columns match the scan for singleton units", {
+  e <- .call_region(.region_multi, return_evidence = TRUE, z_scale = .91)$evidence
+  d <- glow_drilldown_df(e, score_output = "minor")
+  # Use a separate path because the fixture is already open for the regional tests.
+  path <- tempfile(fileext = ".gds")
+  on.exit(unlink(path))
+  expect_true(file.copy(test_agds_path, path))
+  x <- marginal_scan(path, .nm, z_scale = .91, score_output = "minor", verbose = 0)
+  idx <- match(d$variant_id, x$variant_id)
+  keep <- d$ld_kept & !d$unit_is_collapsed
+  expect_true(any(keep))
+  expect_false(anyNA(idx[keep]))
+  for (nm in c("counted", "other", "counted_frequency", "flipped_from_ref",
+               "Z_standard_raw", "Z_standard_cal", "P_standard_raw", "P_standard_cal",
+               "Z_SPA_raw", "Z_SPA_cal", "P_SPA_raw", "P_SPA_cal")) {
+    expect_equal(d[[nm]][keep], x[[nm]][idx[keep]], tolerance = 1e-7, info = nm)
+  }
+  expect_true(all(is.na(d$Z_standard_raw[!keep])))
+  # Each default is named for what it returns: the scan counts the REF allele,
+  # and the drill-down reports the scores of the test units.
+  expect_identical(marginal_scan(path, .nm, verbose = 0),
+                   marginal_scan(path, .nm, score_output = "ref", verbose = 0))
+  expect_error(marginal_scan(path, .nm, z_scale = .91, verbose = 0), "score_output")
+  expect_identical(glow_drilldown_df(e), glow_drilldown_df(e, score_output = "unit"))
+  expect_error(glow_drilldown_df(e, score_output = "ref"), "should be one of")
+  e$z_scale <- NULL
+  expect_error(glow_drilldown_df(e, "minor"), "GLOWr 0.4.0 or later")
+  expect_s3_class(glow_drilldown_df(e), "data.frame")
+})
+
+test_that("regional case fraction is applied exactly once to a p-value model", {
+  model <- structure(list(method_used = "both",
+                          comparison = list(method_selected = "pvalue_method"),
+                          models = list(pvalue_method = .make_b_model())), class = "glow_B_model")
+  run <- function(model, nm = .nm) {
+    glow_region_test(.gds, .region_multi, .spec, nm, .pi_models, .feats, .meds,
+                     b_model = model, return_evidence = TRUE, use_spa = FALSE)
+  }
+  beta <- run(.make_b_model())
+  expect_equal(beta$status, "ok")
+  binary <- run(model)
+  expect_equal(binary$status, "ok")
+  prop <- mean(.nm$Y)
+  expect_equal(binary$evidence$target_case_prop, prop)
+  expect_identical(binary$evidence$b_method, "pvalue_method")
+  expect_equal(binary$evidence$test_units$B,
+               beta$evidence$test_units$B / sqrt(prop * (1 - prop)))
+  set.seed(903)
+  nm <- fit_null_model(.X, 4 * rnorm(.n) + .X[, 2], trait = "continuous", sample_id = .sids)
+  continuous <- run(model, nm)
+  expect_equal(continuous$status, "ok")
+  expect_equal(continuous$evidence$target_sd, sd(nm$Y))
+  expect_equal(continuous$evidence$test_units$B,
+               beta$evidence$test_units$B * sd(nm$Y))
+  expect_equal(run(.make_b_model(), nm)$evidence$test_units$B, beta$evidence$test_units$B)
+})
+
+test_that("a direct beta model of another trait type stops the call before a region is read", {
+  set.seed(11)
+  maf <- runif(40, 0.01, 0.3)
+  model <- train_B_model("continuous", training_MAF = maf,
+                         training_BETA = 0.3 + rnorm(40, 0, 0.02), method = "beta",
+                         show_model_selection = FALSE, verbose = 0)
+  expect_identical(model$method_used, "beta_method")
+  # The coefficients are in the units of a continuous phenotype, and the analysis is binary.
+  # The call stops with the reason. It does not return status "error" for the region, which a
+  # scan would repeat for every region.
+  expect_error(.call_region(.region_multi, b_func = NULL, b_model = model),
+               "matching trait types")
+  # A fitted lm taken from the model records its training trait and is held to the same rule.
+  expect_error(.call_region(.region_multi, b_func = NULL, b_model = model$models$beta_method),
+               "matching trait types")
+  # The same model serves an analysis of a continuous trait.
+  set.seed(903)
+  nm <- fit_null_model(.X, rnorm(.n), trait = "continuous", sample_id = .sids)
+  expect_equal(.call_region(.region_multi, b_func = NULL, b_model = model,
+                            null_model = nm)$status, "ok")
+})
+
+test_that("the final CCT uses the recorded weights without changing variant weights", {
+  run <- function(s) glow_region_test(.gds, .region_multi, .spec, .nm,
+    .pi_models, .feats, .meds, b_func = .b_func, use_spa = FALSE,
+    return_evidence = TRUE, omnibus_weights = s)
+  original <- run("equal_bsf_snv")
+  expect_equal(original$status, "ok")
+  expect_equal(original$result, run(c(GLOW_BSF_Omni = 1, GLOW_SNV_CCT = 1))$result, tolerance = 1e-10)
+  for (s in c(0, .25, .5, 1)) {
+    r <- run(list(GLOW_BSF_Omni = 1 - s, GLOW_SNV_CCT = s))
+    expect_equal(r$status, "ok")
+    expect_equal(r$evidence$effective_omnibus_weights[["GLOW_SNV_CCT"]], s)
+    expect_equal(r$evidence$test_units$weights, original$evidence$test_units$weights)
+    p <- r$result
+    expected <- pcauchy((1 - s) * qcauchy(p$GLOW_BSF_Omni, lower.tail = FALSE) +
+                          s * qcauchy(p$GLOW_SNV_CCT, lower.tail = FALSE), lower.tail = FALSE)
+    expect_equal(p$GLOW_Omni, expected, tolerance = 1e-10)
+  }
+  for (bad in list(-.1, 2, c(.1, .2), NA_real_, "half")) expect_error(run(bad), "omnibus_weights")
+})
+
+test_that("embedded STAAR uses the common score scale without changing the fitted null", {
+  skip_if_not_installed("STAAR")
+  ctx <- .make_staar_ctx()
+  fields <- c("y", "weights", "residuals", "fitted.values", "coefficients")
+  original <- unserialize(serialize(ctx$null_model[fields], NULL))
+  native <- .call_region(.region_multi, staar = ctx)
+  expect_identical(.call_region(.region_multi, staar = ctx, z_scale = 1)$staar,
+                   native$staar)
+  s <- 1 / sqrt(1.3)
+  scaled <- .call_region(.region_multi, staar = ctx, z_scale = s)
+  expect_identical(ctx$null_model[fields], original)
+  expect_identical(scaled$status, "ok")
+  expect_true(is.finite(scaled$staar$STAAR_O))
+  expect_gt(scaled$staar$STAAR_O, native$staar$STAAR_O)
+  expect_identical(scaled$staar, .call_region(.region_multi, staar = ctx,
+                                              z_scale = s, use_spa = FALSE)$staar)
+  expect_identical(scaled$result, .call_region(.region_multi, z_scale = s)$result)
+})
+
+test_that("ordinary STAAR Burden probability agrees with projected score calculation", {
+  skip_if_not_installed("STAAR")
+  set.seed(261226)
+  dat <- data.frame(x = rnorm(800))
+  G <- matrix(rbinom(2400, 2, .08), ncol = 3)
+  burden <- rowSums(G)
+  for (fam in list(stats::binomial(), stats::gaussian())) {
+    dat$y <- if (fam$family == "binomial") rbinom(800, 1, .25) else rnorm(800)
+    fit <- STAAR::fit_null_glm(y ~ x, data = dat, family = fam)
+    X <- model.matrix(fit)
+    v <- sqrt(fit$weights)
+    projected <- qr.resid(qr(v * X), v * burden)
+    variance <- sum(projected^2) * summary(fit)$dispersion
+    score <- sum(burden * (dat$y - fitted(fit)))
+    for (s in c(1, .75, 1.05)) {
+      obj <- .staar_score_model(fit, s)
+      expect_identical(obj$weights, fit$weights)
+      expect_identical(summary(obj)$dispersion, summary(fit)$dispersion)
+      actual <- STAAR::STAAR(G, obj, rare_maf_cutoff = .5)$results_STAAR_B_1_1[[1L]]
+      expected <- pchisq((s * score)^2 / variance, 1, lower.tail = FALSE)
+      expect_equal(as.numeric(actual), expected, tolerance = 1e-8)
+    }
+  }
+  expect_error(.staar_score_model(list(relatedness = TRUE), .8), "unrelated")
+})

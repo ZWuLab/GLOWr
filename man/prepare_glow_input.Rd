@@ -19,7 +19,10 @@ prepare_glow_input(
   mac_threshold = glow_preprocessing_defaults()$mac_threshold,
   collapse_method = glow_preprocessing_defaults()$collapse_method,
   max_group_size = Inf,
-  verbose = 1
+  verbose = 1,
+  target_case_prop = NULL,
+  target_trait = NULL,
+  target_sd = NULL
 )
 }
 \arguments{
@@ -53,14 +56,15 @@ medians for NA imputation (optional). From
 \code{\link{compute_annotation_medians}}. When provided, NA annotation
 values are imputed with these medians instead of per-gene column medians.}
 
-\item{ld_threshold}{Numeric. Absolute-correlation threshold for LD pruning
-(default \code{glow_preprocessing_defaults()$ld_threshold}, 0.9).}
+\item{ld_threshold}{Absolute Pearson correlation cutoff in (0, 1].
+A value of 1 (default) skips pairwise pruning. Smaller values prune
+pairs with \eqn{|r|} strictly above the cutoff.}
 
 \item{ld_prefer_keep}{Character (default "lower_maf"). Tie-breaking for LD
 pruning: "lower_maf", "higher_maf", or "first".}
 
-\item{remove_lindep}{Logical (default TRUE). Remove linearly dependent
-columns via QR decomposition.}
+\item{remove_lindep}{Remove linearly dependent columns after pairwise
+pruning (default TRUE). See \code{\link{filter_variants_ld}}.}
 
 \item{mac_threshold}{Integer. MAC threshold for rare variant collapsing: variants
 with MAC strictly below it are collapsed (default
@@ -74,6 +78,14 @@ with MAC strictly below it are collapsed (default
 group.}
 
 \item{verbose}{Integer (default 1). Verbosity level.}
+
+\item{target_case_prop}{Case fraction in the analyzed binary sample.}
+
+\item{target_trait}{Target outcome type, \code{"binary"} or \code{"continuous"}.
+For a model fitted from p-values, supply the corresponding sample statistic
+below. \code{\link{glow_region_test}} supplies these automatically.}
+
+\item{target_sd}{Sample standard deviation of the continuous phenotype.}
 }
 \value{
 A \code{glow_input} S3 object (see Details), or NULL if too few

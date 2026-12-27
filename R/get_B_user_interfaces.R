@@ -11,6 +11,7 @@
 #
 # INTERNAL HELPER FUNCTIONS:
 #   .print_outlier_details() - Print detailed outlier information
+#   .B_p_columns()           - Read either p-value representation
 
 #################### EXPORTED MAIN FUNCTIONS ####################
 
@@ -25,7 +26,8 @@
 #' @param training_data Either:
 #'   \itemize{
 #'     \item A data.frame with columns: MAF, BETA or (P/P_mlog10, N), and optionally rsID, CHR, POS.
-#'           P_mlog10 represents -log10(p-value) and is preferred for extreme p-values.
+#'           P_mlog10 represents -log10(p-value). When both columns are supplied,
+#'           the wrapper fills missing or unusable P_mlog10 entries from P.
 #'     \item An object of class \code{glow_training_data} from \code{\link{prepare_B_training_data}}
 #'   }
 #' @param target_MAF Numeric vector of target MAF values for which to predict
@@ -36,10 +38,9 @@
 #'   input, this parameter is required
 #' @param target_trait Character string specifying target trait type:
 #'   "binary" or "continuous". If NULL (default), uses \code{training_trait}
-#' @param target_SE Numeric value or vector of standard errors for target data.
-#'   Required when target_trait == "continuous" and p-value method is used.
-#'   Can be a single value (applied to all variants) or a vector matching
-#'   length of \code{target_MAF}
+#' @param target_sd Supply this argument by name. Positive finite scalar giving the sample SD of the target
+#'   phenotype. Required for continuous targets with the p-value method.
+#' @param target_SE Deprecated alias for \code{target_sd}.
 #' @param target_case_prop Numeric value or vector specifying the proportion of
 #'   cases in target case-control study. Required when target_trait == "binary"
 #'   and p-value method is used. This is the study case proportion
@@ -52,38 +53,12 @@
 #'   \code{target_MAF}
 #'
 #' @details
-#' \strong{Automatic Features:}
-#'
-#' This function automatically:
-#' \itemize{
-#'   \item Detects available data (BETA vs P-values) and chooses appropriate method
-#'   \item Extracts trait type from \code{glow_training_data} objects
-#'   \item Uses target_trait = training_trait if not specified
-#'   \item Selects best model using R-squared criterion
-#'   \item Detects both statistical and biological outliers (but keeps them)
-#' }
-#'
-#' \strong{Default Settings:}
-#' \itemize{
-#'   \item method = "auto" (use both methods if same trait + both data available, else pvalue)
-#'   \item selection_criterion = "R2" (maximize explained variance)
-#'   \item outlier_method = "both" (detect statistical + biological outliers)
-#'   \item outlier_action = "flag" (report but don't remove outliers)
-#'   \item return_full = FALSE (return simple vector)
-#' }
-#'
-#' \strong{When to Use:}
-#'
-#' Use this function when:
-#' \itemize{
-#'   \item You're new to the GLOW framework
-#'   \item You want quick results with minimal setup
-#'   \item You trust automatic method selection
-#'   \item You don't need detailed diagnostics
-#' }
-#'
-#' For more control, use \code{\link{get_B_advanced}} or \code{\link{get_B}}
-#' directly.
+#' This wrapper uses the training trait type as the default target type
+#' and flags statistical and biological outliers without removing them.
+#' It prefers p-values with sample sizes and otherwise uses compatible
+#' direct coefficients. Within a method, it minimizes the leave-one-out
+#' mean squared error of the predicted magnitude. Use \code{\link{get_B}}
+#' or \code{\link{get_B_advanced}} to select a method explicitly.
 #'
 #' @section Computational Complexity:
 #' O(8 * n_train + n_test) where n_train = number of training variants,
@@ -117,7 +92,7 @@
 #'   training_data = my_gwas,
 #'   training_trait = "continuous",
 #'   target_MAF = seq(0.01, 0.4, by = 0.01),
-#'   target_SE = 0.05  # Single value for all variants
+#'   target_sd = 0.05  # Sample SD of the phenotype in the target study
 #' )
 #'
 #' # Example 3: Cross-trait estimation (continuous to binary)
@@ -143,7 +118,8 @@ get_B_auto <- function(
   target_trait = NULL,
   target_SE = NULL,
   target_case_prop = NULL,
-  verbose = 1
+  verbose = 1,
+  target_sd = NULL
 ) {
 
   # ========== Input Validation ==========
@@ -213,19 +189,9 @@ get_B_auto <- function(
   # Check if we have p-value data in either format
   has_pvalue <- (has_p_regular || has_p_mlog10) && has_n
 
-  # Extract the appropriate p-value column
-  training_P <- NULL
-  training_P_mlog10 <- NULL
-  if (has_p_mlog10) {
-    # Prefer P_mlog10 for better numerical stability with extreme p-values
-    training_P_mlog10 <- data_df$P_mlog10
-    if (verbose >= 2) {
-      message("Using P_mlog10 column for p-value method (better numerical stability)")
-    }
-  } else if (has_p_regular) {
-    training_P <- data_df$P
-  }
-
+  p_columns <- .B_p_columns(data_df, verbose)
+  training_P <- p_columns$P
+  training_P_mlog10 <- p_columns$P_mlog10
   training_N <- if (has_n) data_df$N else NULL
 
   # Validate that we have at least one method's data
@@ -240,35 +206,6 @@ get_B_auto <- function(
     target_trait <- training_trait
     if (verbose >= 2) {
       message("Using target_trait = training_trait: ", target_trait)
-    }
-  }
-
-  # ========== Validate Target-Specific Parameters ==========
-
-  # For p-value method, check if we need target_SE or target_case_prop
-  if (has_pvalue) {
-    if (target_trait == "continuous" && is.null(target_SE)) {
-      if (training_trait == target_trait && has_beta) {
-        # We have beta method available, so pvalue method is optional
-        if (verbose >= 1) {
-          message("Note: target_SE not provided. Will use direct beta method only.")
-        }
-      } else {
-        stop("target_SE is required when target_trait is 'continuous' and using p-value method. ",
-             "Provide a single value or a vector matching length of target_MAF.")
-      }
-    }
-
-    if (target_trait == "binary" && is.null(target_case_prop)) {
-      if (training_trait == target_trait && has_beta) {
-        # We have beta method available, so pvalue method is optional
-        if (verbose >= 1) {
-          message("Note: target_case_prop not provided. Will use direct beta method only.")
-        }
-      } else {
-        stop("target_case_prop is required when target_trait is 'binary' and using p-value method. ",
-             "Provide the proportion of cases in your case-control study (e.g., 0.5 for balanced design).")
-      }
     }
   }
 
@@ -287,15 +224,17 @@ get_B_auto <- function(
     training_N = training_N,
     target_trait = target_trait,
     target_MAF = target_MAF,
+    target_sd = target_sd,
     target_SE = target_SE,
     target_case_prop = target_case_prop,
     method = "auto",
-    selection_criterion = "R2",
+    selection_criterion = "LOOCV_MSE",
     custom_models = NULL,
     outlier_method = "both",
     outlier_action = "flag",
     cook_threshold = 4,
     biological_rules = NULL,
+    show_model_selection = verbose > 0,
     return_full = FALSE,
     verbose = verbose
   )
@@ -315,7 +254,8 @@ get_B_auto <- function(
 #' @param training_data Either:
 #'   \itemize{
 #'     \item A data.frame with columns: MAF, BETA or (P/P_mlog10, N), and optionally rsID, CHR, POS.
-#'           P_mlog10 represents -log10(p-value) and is preferred for extreme p-values.
+#'           P_mlog10 represents -log10(p-value). When both columns are supplied,
+#'           the wrapper fills missing or unusable P_mlog10 entries from P.
 #'     \item An object of class \code{glow_training_data} from \code{\link{prepare_B_training_data}}
 #'   }
 #' @param target_MAF Numeric vector of target MAF values for which to predict
@@ -325,21 +265,22 @@ get_B_auto <- function(
 #'   \code{glow_training_data} object, automatically extracted
 #' @param target_trait Character string specifying target trait type:
 #'   "binary" or "continuous". If NULL (default), uses \code{training_trait}
-#' @param target_SE Numeric value or vector of standard errors for target data.
-#'   Required when target_trait == "continuous" and p-value method is used
+#' @param target_sd Supply this argument by name. Positive finite scalar giving the sample SD of the target
+#'   phenotype. Required for continuous targets with the p-value method.
+#' @param target_SE Deprecated alias for \code{target_sd}.
 #' @param target_case_prop Numeric value or vector specifying the proportion of
 #'   cases in target case-control study. Required when target_trait == "binary"
 #'   and p-value method is used
 #' @param method Character string specifying which method(s) to use:
 #'   \itemize{
-#'     \item "auto" (default): Automatic selection based on available data
+#'     \item "auto": Fit available methods and prefer p-values with sample sizes
 #'     \item "beta": Direct beta method only
 #'     \item "pvalue": P-value/Z-score method only
-#'     \item "both": Run both methods for comparison
+#'     \item "both" (default): As for "auto", retain both fits when available
 #'   }
-#' @param selection_criterion Character string specifying model selection
-#'   criterion: "R2" (default), "adj_R2", or "CV_R2" (cross-validation).
-#'   When \code{cross_validation = TRUE}, this is automatically set to "CV_R2"
+#' @param selection_criterion Within-method criterion. The default
+#'   \code{"LOOCV_MSE"} scores held-out magnitudes. See
+#'   \code{\link{select_best_model}} for the R-squared criteria.
 #' @param custom_models Optional list of custom model formulas to include in
 #'   candidate model set. Each element should be a formula object
 #' @param outlier_method Character string specifying outlier detection method:
@@ -352,9 +293,8 @@ get_B_auto <- function(
 #'   Cook's D > cook_threshold/n
 #' @param biological_rules Optional list of custom rules for biological outlier
 #'   detection. Default uses common variants (MAF > 0.05) with large effects (|effect| > 10)
-#' @param cross_validation Logical. If TRUE, enables leave-one-out cross-validation
-#'   (LOOCV) for model selection and automatically sets \code{selection_criterion = "CV_R2"}.
-#'   Note: Currently implements LOOCV only; k-fold CV support is planned for a future release
+#' @param cross_validation If TRUE, use \code{"LOOCV_MSE"} regardless of
+#'   \code{selection_criterion}. Otherwise follow \code{selection_criterion}.
 #' @param show_diagnostics Logical. If TRUE, automatically displays diagnostic
 #'   plots after estimation (default: FALSE)
 #' @param show_outlier_details Logical. If TRUE, prints detailed outlier
@@ -373,63 +313,12 @@ get_B_auto <- function(
 #'   diagnostics. See \code{\link{get_B}} for full details.
 #'
 #' @details
-#' \strong{Advanced Features:}
-#'
-#' This function provides:
-#' \itemize{
-#'   \item Full control over estimation method selection
-#'   \item Customizable model selection criteria (R2, adj_R2, CV_R2)
-#'   \item Cross-validation for robust model selection
-#'   \item Flexible outlier detection and handling
-#'   \item Automatic diagnostic display
-#'   \item Method comparison when both methods applicable
-#'   \item Custom model specification
-#' }
-#'
-#' \strong{Cross-Validation:}
-#'
-#' When \code{cross_validation = TRUE}:
-#' \itemize{
-#'   \item Performs leave-one-out cross-validation (LOOCV)
-#'   \item Automatically sets \code{selection_criterion = "CV_R2"}
-#'   \item Provides more robust model selection for small samples
-#'   \item Increases computation time by factor of n_train
-#'   \item Note: K-fold CV support is planned for a future release
-#' }
-#'
-#' \strong{Diagnostic Integration:}
-#'
-#' When \code{show_diagnostics = TRUE}:
-#' \itemize{
-#'   \item Displays 2x2 dashboard of diagnostic plots
-#'   \item Shows model fit, residuals, and method comparison
-#'   \item Automatically called after estimation completes
-#' }
-#'
-#' When \code{show_outlier_details = TRUE}:
-#' \itemize{
-#'   \item Prints detailed information about detected outliers
-#'   \item Shows Cook's distance values
-#'   \item Reports biological rule violations
-#' }
-#'
-#' \strong{When to Use:}
-#'
-#' Use this function when:
-#' \itemize{
-#'   \item You need full control over estimation parameters
-#'   \item You want to compare different methods
-#'   \item You need cross-validation for small samples
-#'   \item You want comprehensive diagnostics
-#'   \item You're developing or validating methods
-#' }
-#'
-#' For simpler use cases, use \code{\link{get_B_auto}}.
-#'
-#' @section Computational Complexity:
-#' O(k * 8 * n_train + n_test) where k = n_train for LOOCV (1 if no CV),
-#' n_train = number of training variants, n_test = number of target variants.
-#' LOOCV evaluates all 8 candidate models n_train times.
+#' As in \code{\link{get_B}}, the p-value prediction is primary when
+#' available. For a direct beta prediction the training coefficients must
+#' use the target trait type and units. To reproduce selection on the fitted
+#' response scale, use \code{selection_criterion = "CV_R2"} with
+#' \code{cross_validation = FALSE}. The standard fits and validation scores
+#' take linear time in the number of training variants.
 #'
 #' @examples
 #' \dontrun{
@@ -471,14 +360,14 @@ get_B_auto <- function(
 #'   training_data = my_data,
 #'   training_trait = "continuous",
 #'   target_MAF = target_mafs,
-#'   target_SE = 0.1,
+#'   target_sd = 0.1,
 #'   custom_models = custom_formulas,
 #'   selection_criterion = "adj_R2",  # Prefer simpler models
 #'   return_full = TRUE
 #' )
 #'
 #' # Example 4: Compare all selection criteria
-#' criteria <- c("R2", "adj_R2", "CV_R2")
+#' criteria <- c("LOOCV_MSE", "R2", "adj_R2", "CV_R2")
 #' results <- lapply(criteria, function(crit) {
 #'   get_B_advanced(
 #'     training_data = my_data,
@@ -508,7 +397,7 @@ get_B_advanced <- function(
   target_SE = NULL,
   target_case_prop = NULL,
   method = "both",
-  selection_criterion = "R2",
+  selection_criterion = "LOOCV_MSE",
   custom_models = NULL,
   outlier_method = "both",
   outlier_action = "flag",
@@ -518,7 +407,8 @@ get_B_advanced <- function(
   show_diagnostics = FALSE,
   show_outlier_details = FALSE,
   return_full = TRUE,
-  verbose = 2
+  verbose = 2,
+  target_sd = NULL
 ) {
 
   # ========== Input Validation ==========
@@ -534,9 +424,9 @@ get_B_advanced <- function(
 
   if (cross_validation) {
     if (verbose >= 2) {
-      message("Cross-validation enabled (LOOCV): setting selection_criterion = 'CV_R2'")
+      message("Cross-validation enabled (LOOCV): setting selection_criterion = 'LOOCV_MSE'")
     }
-    selection_criterion <- "CV_R2"
+    selection_criterion <- "LOOCV_MSE"
   }
 
   # ========== Extract Data from training_data ==========
@@ -595,19 +485,9 @@ get_B_advanced <- function(
   # Check if we have p-value data in either format
   has_pvalue <- (has_p_regular || has_p_mlog10) && has_n
 
-  # Extract the appropriate p-value column
-  training_P <- NULL
-  training_P_mlog10 <- NULL
-  if (has_p_mlog10) {
-    # Prefer P_mlog10 for better numerical stability with extreme p-values
-    training_P_mlog10 <- data_df$P_mlog10
-    if (verbose >= 2) {
-      message("Using P_mlog10 column for p-value method (better numerical stability)")
-    }
-  } else if (has_p_regular) {
-    training_P <- data_df$P
-  }
-
+  p_columns <- .B_p_columns(data_df, verbose)
+  training_P <- p_columns$P
+  training_P_mlog10 <- p_columns$P_mlog10
   training_N <- if (has_n) data_df$N else NULL
 
   # Validate method compatibility with available data
@@ -616,9 +496,6 @@ get_B_advanced <- function(
   }
   if (method == "pvalue" && !has_pvalue) {
     stop("method = 'pvalue' requires P/P_mlog10 and N columns in training_data")
-  }
-  if (method == "both" && (!has_beta || !has_pvalue)) {
-    stop("method = 'both' requires BETA, P/P_mlog10, and N columns in training_data")
   }
 
   # ========== Determine Target Trait ==========
@@ -634,12 +511,7 @@ get_B_advanced <- function(
 
   if (verbose >= 1) {
     message("Running B estimation with advanced settings...")
-    if (method == "both") {
-      message("  Running both methods for comparison")
-    }
-    if (cross_validation) {
-      message("  Using leave-one-out cross-validation (LOOCV)")
-    }
+    message("  Selection criterion: ", selection_criterion)
   }
 
   B_result <- get_B(
@@ -651,6 +523,7 @@ get_B_advanced <- function(
     training_N = training_N,
     target_trait = target_trait,
     target_MAF = target_MAF,
+    target_sd = target_sd,
     target_SE = target_SE,
     target_case_prop = target_case_prop,
     method = method,
@@ -660,6 +533,7 @@ get_B_advanced <- function(
     outlier_action = outlier_action,
     cook_threshold = cook_threshold,
     biological_rules = biological_rules,
+    show_model_selection = verbose > 0,
     return_full = return_full,
     verbose = verbose
   )
@@ -771,4 +645,21 @@ get_B_advanced <- function(
   cat("\n========================================\n\n")
 
   invisible(NULL)
+}
+
+# Prefer reported negative log p-values, filling gaps from a raw column
+# on the same rows. A blank log column must not hide usable P and N.
+.B_p_columns <- function(data, verbose) {
+  raw <- data[["P"]]
+  logged <- data[["P_mlog10"]]
+  if (is.null(logged) || (!is.null(raw) && all(is.na(logged)))) {
+    return(list(P = raw, P_mlog10 = NULL))
+  }
+  if (is.numeric(logged) && is.numeric(raw)) {
+    gaps <- (!is.finite(logged) | logged <= 0) &
+      is.finite(raw) & raw >= 0 & raw < 1
+    logged[gaps] <- -log10(pmax(raw[gaps], .Machine$double.xmin))
+  }
+  if (verbose >= 2) message("Using P_mlog10 column for p-value method.")
+  list(P = NULL, P_mlog10 = logged)
 }

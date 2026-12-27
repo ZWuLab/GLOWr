@@ -145,7 +145,7 @@ test_that("get_B works with different traits (binary to continuous)", {
 
   # Generate testing data (continuous trait)
   target_MAF <- runif(10, 0.0002, 0.5)
-  target_SE <- runif(10, 0.01, 0.1)
+  target_sd <- 1.25
 
   # Estimate B
   B_estimates <- get_B(
@@ -155,7 +155,7 @@ test_that("get_B works with different traits (binary to continuous)", {
     training_N = training_N,
     target_trait = "continuous",
     target_MAF = target_MAF,
-    target_SE = target_SE
+    target_sd = target_sd
   )
 
   # Check output properties
@@ -168,162 +168,29 @@ test_that("get_B works with different traits (binary to continuous)", {
 
 # ========== Comparison with Legacy Implementation ==========
 
-test_that("get_B matches legacy implementation (same trait)", {
+test_that("explicit R2 reproduces legacy prediction in compatible units", {
   skip_on_cran()
-
-  # Source legacy function
-  legacy_get_B <- source_legacy_get_B()
-
-  set.seed(12345)
-
-  # Generate training data
-  training_MAF <- runif(50, 0.0002, 0.3)
-  training_BETA <- -log(training_MAF) / 10
-
-  # Generate testing data
-  target_MAF <- runif(10, 0.0002, 0.5)
-
-  # New implementation
-  B_new <- get_B(
-    training_trait = "binary",
-    training_MAF = training_MAF,
-    training_BETA = training_BETA,
-    target_trait = "binary",
-    target_MAF = target_MAF,
-    show_model_selection = FALSE
-  )
-
-  # Legacy implementation with error handling
-  B_legacy <- tryCatch({
-    legacy_get_B(
-      training_trait = "binary",
-      training_MAF = training_MAF,
-      training_BETA = training_BETA,
-      target_trait = "binary",
-      target_MAF = target_MAF,
-    show_model_selection = FALSE
-    )
-  }, error = function(e) {
-    skip(paste("Legacy get_B failed:", e$message))
-  })
-
-  # Check for NaN values in legacy result
-  if (any(is.nan(B_legacy))) {
-    skip("Legacy implementation produced NaN values for this test case")
-  }
-
-  # Compare results (tolerance < 1e-10)
-  expect_equal(B_new, B_legacy, tolerance = 1e-10)
-})
-
-
-test_that("get_B matches legacy implementation (different traits)", {
-  skip_on_cran()
-
-  # Source legacy function
-  legacy_get_B <- source_legacy_get_B()
-
+  legacy <- source_legacy_get_B()
   set.seed(54321)
-
-  # Generate training data (continuous)
-  training_MAF <- runif(50, 0.0002, 0.3)
-  training_N <- rep(1000, 50)
-  training_Z_temp <- rnorm(50, mean = sqrt(2 * training_N * training_MAF *
-                                       (1 - training_MAF) * 0.01))
-  training_P <- pchisq(training_Z_temp^2, df = 1, lower.tail = FALSE)
-
-  # Generate testing data (binary)
-  target_MAF <- runif(10, 0.0002, 0.5)
-  target_case_prop <- rep(0.1, 10)
-
-  # New implementation
-  B_new <- get_B(
-    training_trait = "continuous",
-    training_MAF = training_MAF,
-    training_P = training_P,
-    training_N = training_N,
-    target_trait = "binary",
-    target_MAF = target_MAF,
-    target_case_prop = target_case_prop
-  )
-
-  # Legacy implementation with error handling
-  B_legacy <- tryCatch({
-    legacy_get_B(
-      training_trait = "continuous",
-      training_MAF = training_MAF,
-      training_P = training_P,
-      training_N = training_N,
-      target_trait = "binary",
-      target_MAF = target_MAF,
-      target_case_prop = target_case_prop
-    )
-  }, error = function(e) {
-    skip(paste("Legacy get_B failed:", e$message))
-  })
-
-  # Check for NaN values in legacy result
-  if (any(is.nan(B_legacy))) {
-    skip("Legacy implementation produced NaN values for this test case")
+  maf <- runif(50, 0.01, 0.4)
+  beta <- -log(maf) / 10
+  n <- rep(1000, 50)
+  z <- sqrt(2 * n * maf * (1 - maf)) * beta
+  p <- pchisq(z^2, df = 1, lower.tail = FALSE)
+  target <- seq(.05, .3, length.out = 10)
+  for (method in c("beta", "pvalue")) {
+    for (trait in c("continuous", "binary")) {
+      training <- if (method == "beta") trait else if (trait == "binary") "continuous" else "binary"
+      expected <- legacy(training, maf, beta, z, n, testing_trait = trait,
+                         testing_MAF = target, testing_SE = 1.25, testing_prevalence = .3)
+      actual <- get_B(training, maf, beta, training_P = p, training_N = n,
+                      target_trait = trait, target_MAF = target,
+                      target_sd = if (trait == "continuous") 1.25,
+                      target_case_prop = if (trait == "binary") .3,
+                      method = method, selection_criterion = "R2", show_model_selection = FALSE)
+      expect_equal(actual, unname(expected), tolerance = 1e-10)
+    }
   }
-
-  # Compare results (tolerance < 1e-10)
-  expect_equal(B_new, B_legacy, tolerance = 1e-10)
-})
-
-
-test_that("get_B matches legacy implementation (binary to continuous)", {
-  skip_on_cran()
-
-  # Source legacy function
-  legacy_get_B <- source_legacy_get_B()
-
-  set.seed(99999)
-
-  # Generate training data (binary)
-  training_MAF <- runif(50, 0.0002, 0.3)
-  training_N <- rep(1000, 50)
-  training_Z_temp <- rnorm(50, mean = sqrt(2 * training_N * training_MAF *
-                                       (1 - training_MAF) * 0.01))
-  training_P <- pchisq(training_Z_temp^2, df = 1, lower.tail = FALSE)
-
-  # Generate testing data (continuous)
-  target_MAF <- runif(10, 0.0002, 0.5)
-  target_SE <- runif(10, 0.01, 0.1)
-
-  # New implementation
-  B_new <- get_B(
-    training_trait = "binary",
-    training_MAF = training_MAF,
-    training_P = training_P,
-    training_N = training_N,
-    target_trait = "continuous",
-    target_MAF = target_MAF,
-    target_SE = target_SE
-  )
-
-  # Legacy implementation with error handling
-  B_legacy <- tryCatch({
-    legacy_get_B(
-      training_trait = "binary",
-      training_MAF = training_MAF,
-      training_P = training_P,
-      training_N = training_N,
-      target_trait = "continuous",
-      target_MAF = target_MAF,
-      target_SE = target_SE
-    )
-  }, error = function(e) {
-    skip(paste("Legacy get_B failed:", e$message))
-  })
-
-  # Check for NaN values in legacy result
-  if (any(is.nan(B_legacy))) {
-    skip("Legacy implementation produced NaN values for this test case")
-  }
-
-  # Compare results (tolerance < 1e-10)
-  expect_equal(B_new, B_legacy, tolerance = 1e-10)
 })
 
 
@@ -476,7 +343,7 @@ test_that("get_B requires training_P and training_N when traits differ", {
 })
 
 
-test_that("get_B requires target_SE for continuous target trait (when traits differ)", {
+test_that("get_B requires target_sd for continuous target trait (when traits differ)", {
   training_MAF <- runif(10, 0.01, 0.5)
   training_P <- runif(10, 0.0001, 0.1)
   training_N <- rep(1000, 10)
@@ -490,9 +357,9 @@ test_that("get_B requires target_SE for continuous target trait (when traits dif
       training_N = training_N,
       target_trait = "continuous",
       target_MAF = target_MAF
-      # target_SE missing
+      # target_sd missing
     ),
-    "target_SE is required for continuous target trait with p-value method"
+    "target_sd is required for continuous target trait with p-value method"
   )
 })
 
@@ -1146,203 +1013,65 @@ test_that("get_B backward compatibility - default outlier_method is none", {
 })
 
 
-# ========== Smart Primary Method Selection Tests (method="both") ==========
+# ========== Primary method and response scales ==========
 
-test_that("get_B selects primary method based on R2 criterion when method='both'", {
+test_that("a higher beta R-squared never displaces the p-value prediction", {
   set.seed(1001)
-
-  # Create data where beta method should have higher R2
-  # Linear relationship: BETA^2 ~ MAF
-  training_MAF <- seq(0.01, 0.4, length.out = 50)
-  training_BETA <- sqrt(2 * training_MAF)  # Strong linear relationship
-  training_N <- rep(1000, 50)
-  # Add noise to p-values so pvalue method has lower R2
-  training_P <- runif(50, 0.001, 0.1)
-
-  target_MAF <- seq(0.05, 0.35, length.out = 10)
-  target_case_prop <- rep(0.5, 10)
-
-  # Run with both methods and R2 criterion
-  result <- get_B(
-    training_trait = "binary",
-    training_MAF = training_MAF,
-    training_BETA = training_BETA,
-    training_P = training_P,
-    training_N = training_N,
-    target_trait = "binary",
-    target_MAF = target_MAF,
-    target_case_prop = target_case_prop,
-    method = "both",
-    selection_criterion = "R2",
-    return_full = TRUE,
-    verbose = 0,
-      show_model_selection = FALSE,
-  )
-
-  # Check that comparison information is included (nested under $model)
-  expect_true(!is.null(result$model$comparison))
-  expect_true("method_selected" %in% names(result$model$comparison))
-  expect_true("selection_criterion" %in% names(result$model$comparison))
-  expect_true("criterion_beta_method" %in% names(result$model$comparison))
-  expect_true("criterion_pvalue_method" %in% names(result$model$comparison))
-
-  # Verify selection_criterion is recorded
-  expect_equal(result$model$comparison$selection_criterion, "R2")
-
-  # Verify method was selected (either beta_method or pvalue_method)
-  expect_true(result$model$comparison$method_selected %in%
-              c("beta_method", "pvalue_method"))
-
-  # Primary B should match the selected method
-  if (result$model$comparison$method_selected == "beta_method") {
-    expect_equal(result$B, result$B_beta_method)
-  } else {
-    expect_equal(result$B, result$B_pvalue_method)
-  }
-})
-
-
-test_that("get_B selects primary method based on adj_R2 criterion when method='both'", {
-  set.seed(1002)
-
-  training_MAF <- runif(60, 0.01, 0.4)
-  training_BETA <- -log(training_MAF) / 10
-  training_N <- rep(1000, 60)
-  training_P <- runif(60, 0.001, 0.1)
-
-  target_MAF <- runif(10, 0.01, 0.4)
-  target_case_prop <- rep(0.3, 10)
-
-  result <- get_B(
-    training_trait = "binary",
-    training_MAF = training_MAF,
-    training_BETA = training_BETA,
-    training_P = training_P,
-    training_N = training_N,
-    target_trait = "binary",
-    target_MAF = target_MAF,
-    target_case_prop = target_case_prop,
-    method = "both",
-    selection_criterion = "adj_R2",
-    return_full = TRUE,
-    verbose = 0,
-    show_model_selection = FALSE
-  )
-
-  # Check comparison structure (nested under $model)
-  expect_equal(result$model$comparison$selection_criterion, "adj_R2")
-  expect_true(result$model$comparison$method_selected %in%
-              c("beta_method", "pvalue_method"))
-
-  # For adj_R2, higher is better, so verify the selected method has higher adj_R2
-  if (result$model$comparison$method_selected == "beta_method") {
-    expect_true(result$model$comparison$criterion_beta_method >=
-                result$model$comparison$criterion_pvalue_method)
-    expect_equal(result$B, result$B_beta_method)
-  } else {
-    expect_true(result$model$comparison$criterion_pvalue_method >=
-                result$model$comparison$criterion_beta_method)
-    expect_equal(result$B, result$B_pvalue_method)
-  }
-})
-
-
-test_that("get_B selects primary method based on CV_R2 criterion when method='both'", {
-  set.seed(1003)
-
-  training_MAF <- runif(40, 0.01, 0.4)
-  training_BETA <- sqrt(0.5 * training_MAF * (1 - training_MAF))
-  training_N <- rep(2000, 40)
-  training_P <- runif(40, 0.001, 0.1)
-
-  target_MAF <- runif(10, 0.01, 0.4)
-  target_case_prop <- rep(0.2, 10)
-
-  result <- get_B(
-    training_trait = "binary",
-    training_MAF = training_MAF,
-    training_BETA = training_BETA,
-    training_P = training_P,
-    training_N = training_N,
-    target_trait = "binary",
-    target_MAF = target_MAF,
-    target_case_prop = target_case_prop,
-    method = "both",
-    selection_criterion = "CV_R2",
-    return_full = TRUE,
-    verbose = 0,
-    show_model_selection = FALSE
-  )
-
-  # Check comparison structure (nested under $model)
-  expect_equal(result$model$comparison$selection_criterion, "CV_R2")
-  expect_true(result$model$comparison$method_selected %in%
-              c("beta_method", "pvalue_method"))
-
-  # For CV_R2, higher is better
-  if (result$model$comparison$method_selected == "beta_method") {
-    expect_true(result$model$comparison$criterion_beta_method >=
-                result$model$comparison$criterion_pvalue_method)
-    expect_equal(result$B, result$B_beta_method)
-  } else {
-    expect_true(result$model$comparison$criterion_pvalue_method >=
-                result$model$comparison$criterion_beta_method)
-    expect_equal(result$B, result$B_pvalue_method)
-  }
-})
-
-
-test_that("get_B selects primary method based on CV criterion when method='both'", {
-  skip_on_cran()  # CV is slow
-
-  set.seed(1004)
-
-  training_MAF <- runif(30, 0.01, 0.4)  # Smaller sample for faster CV
-  training_BETA <- -log(training_MAF) / 10
-  training_N <- rep(1500, 30)
-  training_P <- runif(30, 0.001, 0.1)
-
-  target_MAF <- runif(5, 0.01, 0.4)
-  target_case_prop <- rep(0.4, 5)
-
-  result <- suppressMessages(  # CV may generate messages
-    get_B(
-      training_trait = "binary",
-      training_MAF = training_MAF,
-      training_BETA = training_BETA,
-      training_P = training_P,
-      training_N = training_N,
-      target_trait = "binary",
-      target_MAF = target_MAF,
-      target_case_prop = target_case_prop,
-      method = "both",
-      selection_criterion = "CV",
-      return_full = TRUE,
-      verbose = 0,
-        show_model_selection = FALSE,
+  maf <- seq(.01, .4, length.out = 50)
+  beta <- sqrt(2 * maf) + rnorm(50, sd = .001)
+  p <- runif(50, .001, .1)
+  for (criterion in c("LOOCV_MSE", "R2", "adj_R2", "CV_R2", "CV")) {
+    fit <- function() get_B(
+      "binary", maf, beta, training_P = p, training_N = 1000,
+      target_trait = "binary", target_MAF = c(.1, .2), target_case_prop = .3,
+      method = "both", selection_criterion = criterion, return_full = TRUE,
+      verbose = 0, show_model_selection = FALSE
     )
-  )
-
-  # Check comparison structure (nested under $model)
-  # Note: "CV" is deprecated and converted to "CV_R2" internally
-  expect_equal(result$model$comparison$selection_criterion, "CV_R2")
-  expect_true(result$model$comparison$method_selected %in%
-              c("beta_method", "pvalue_method"))
-
-  # For CV_R2, higher is better
-  if (result$model$comparison$method_selected == "beta_method") {
-    expect_true(result$model$comparison$criterion_beta_method >=
-                result$model$comparison$criterion_pvalue_method)
-    expect_equal(result$B, result$B_beta_method)
-  } else {
-    expect_true(result$model$comparison$criterion_pvalue_method >=
-                result$model$comparison$criterion_beta_method)
+    if (criterion == "CV") {
+      expect_warning(result <- fit(), "deprecated")
+    } else {
+      result <- fit()
+    }
+    comparison <- result$model$comparison
+    key <- if (criterion == "CV") "CV_R2" else criterion
+    expect_identical(comparison$selection_criterion, key)
+    if (key != "LOOCV_MSE") {
+      expect_gt(comparison$criterion_beta_method, comparison$criterion_pvalue_method)
+    }
+    expect_identical(comparison$method_selected, "pvalue_method")
     expect_equal(result$B, result$B_pvalue_method)
+    expect_false(is.null(result$B_beta_method))
+    expect_false(is.null(comparison$prediction))
   }
 })
 
 
-test_that("get_B smart selection provides informative message with verbose >= 1", {
+test_that("cross-trait prediction retains both fits but only compatible predictions", {
+  maf <- seq(.01, .45, length.out = 12)
+  p <- maf / 10
+  for (method in c("auto", "both")) {
+    fit <- function(...) get_B(
+      "binary", maf, cos(maf), training_P = p, training_N = 1000,
+      target_trait = "continuous", target_MAF = maf, method = method,
+      show_model_selection = FALSE, return_full = TRUE, verbose = 0, ...
+    )
+    expect_error(fit(), "target_sd")
+    expect_warning(old <- fit(target_SE = 2), "deprecated")
+    result <- fit(target_sd = 2)
+    expect_equal(result$B, old$B)
+    expect_equal(result$B, 2 * fit(target_sd = 1)$B)
+    expect_identical(result$model$method_used, "both")
+    expect_equal(result$B, result$B_pvalue_method)
+    expect_null(result$B_beta_method)
+    expect_null(result$model$comparison$prediction)
+  }
+  expect_error(get_B("binary", maf, cos(maf), target_trait = "continuous",
+                     target_MAF = maf, method = "beta", show_model_selection = FALSE),
+               "matching trait")
+})
+
+
+test_that("get_B method selection provides informative message with verbose >= 1", {
   set.seed(1005)
 
   training_MAF <- runif(40, 0.01, 0.4)
@@ -1374,7 +1103,7 @@ test_that("get_B smart selection provides informative message with verbose >= 1"
 })
 
 
-test_that("get_B smart selection works with continuous traits", {
+test_that("get_B method selection works with continuous traits", {
   set.seed(1006)
 
   training_MAF <- runif(50, 0.01, 0.4)
@@ -1383,7 +1112,7 @@ test_that("get_B smart selection works with continuous traits", {
   training_P <- runif(50, 0.001, 0.1)
 
   target_MAF <- runif(10, 0.01, 0.4)
-  target_SE <- runif(10, 0.01, 0.1)
+  target_sd <- 1.25
 
   result <- get_B(
     training_trait = "continuous",
@@ -1393,7 +1122,7 @@ test_that("get_B smart selection works with continuous traits", {
     training_N = training_N,
     target_trait = "continuous",
     target_MAF = target_MAF,
-    target_SE = target_SE,
+    target_sd = target_sd,
     method = "both",
     selection_criterion = "R2",
     return_full = TRUE,
@@ -1404,19 +1133,12 @@ test_that("get_B smart selection works with continuous traits", {
   # Should have comparison information (nested under $model)
   expect_true(!is.null(result$model$comparison))
   expect_true("method_selected" %in% names(result$model$comparison))
-  expect_true(result$model$comparison$method_selected %in%
-              c("beta_method", "pvalue_method"))
-
-  # Primary should match selected method
-  if (result$model$comparison$method_selected == "beta_method") {
-    expect_equal(result$B, result$B_beta_method)
-  } else {
-    expect_equal(result$B, result$B_pvalue_method)
-  }
+  expect_identical(result$model$comparison$method_selected, "pvalue_method")
+  expect_equal(result$B, result$B_pvalue_method)
 })
 
 
-test_that("get_B smart selection backward compatible - return_full=FALSE works", {
+test_that("get_B method selection backward compatible - return_full=FALSE works", {
   set.seed(1007)
 
   training_MAF <- runif(40, 0.01, 0.4)
@@ -1452,7 +1174,7 @@ test_that("get_B smart selection backward compatible - return_full=FALSE works",
 })
 
 
-test_that("get_B smart selection handles zero BETA values correctly", {
+test_that("get_B method selection handles zero BETA values correctly", {
   set.seed(1008)
 
   # Create data with some zero BETAs
@@ -1486,8 +1208,7 @@ test_that("get_B smart selection handles zero BETA values correctly", {
 
   # Should have selected a method (nested under $model)
   expect_true(!is.null(result$model$comparison$method_selected))
-  expect_true(result$model$comparison$method_selected %in%
-              c("beta_method", "pvalue_method"))
+  expect_identical(result$model$comparison$method_selected, "pvalue_method")
 
   # Primary B should be valid
   expect_type(result$B, "double")

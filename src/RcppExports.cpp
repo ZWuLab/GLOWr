@@ -23,9 +23,24 @@ BEGIN_RCPP
     return rcpp_result_gen;
 END_RCPP
 }
+// fisher_hermite_cpp
+Rcpp::List fisher_hermite_cpp(const Rcpp::NumericVector& mu, const Rcpp::NumericVector& scale, int order, const Rcpp::NumericVector& nodes, const Rcpp::NumericVector& weights);
+RcppExport SEXP _GLOWr_fisher_hermite_cpp(SEXP muSEXP, SEXP scaleSEXP, SEXP orderSEXP, SEXP nodesSEXP, SEXP weightsSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::traits::input_parameter< const Rcpp::NumericVector& >::type mu(muSEXP);
+    Rcpp::traits::input_parameter< const Rcpp::NumericVector& >::type scale(scaleSEXP);
+    Rcpp::traits::input_parameter< int >::type order(orderSEXP);
+    Rcpp::traits::input_parameter< const Rcpp::NumericVector& >::type nodes(nodesSEXP);
+    Rcpp::traits::input_parameter< const Rcpp::NumericVector& >::type weights(weightsSEXP);
+    rcpp_result_gen = Rcpp::wrap(fisher_hermite_cpp(mu, scale, order, nodes, weights));
+    return rcpp_result_gen;
+END_RCPP
+}
 
 static const R_CallMethodDef CallEntries[] = {
     {"_GLOWr_compute_GHG_cpp", (DL_FUNC) &_GLOWr_compute_GHG_cpp, 2},
+    {"_GLOWr_fisher_hermite_cpp", (DL_FUNC) &_GLOWr_fisher_hermite_cpp, 5},
     {NULL, NULL, 0}
 };
 

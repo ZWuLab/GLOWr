@@ -198,7 +198,7 @@ GLOW_Fisher <- function(marg_score_stats, B, PI, ...) {
   # This is the defining characteristic of the Fisher test
   # NOTE: The legacy code uses g_GFisher_two directly, which corresponds to
   # g_GFisher with p.type="two" (two-sided test)
-  g <- function(x, df = 2) g_GFisher_two(x, df)
+  g <- .fisher_transform
 
   # Degrees of freedom: 2 (NOT 1, NOT Inf)
   # This signals to omni_SgZ_test to use p.GFisher with df=2

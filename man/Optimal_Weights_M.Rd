@@ -78,16 +78,22 @@ structure Z_i = Z_0i + Bstar_i * C_i where C_i ~ Bernoulli(PI_i).
 
 \strong{Numerical integration and the expansion order:}
 
-Every expectation of \eqn{g} is a one-dimensional integral against the standard normal
-density. It is computed by a composite 10-point Gauss-Legendre rule on \eqn{[-12, 12]}
-with panels of width 0.1, cut at the point where the argument of \eqn{g} is zero (the
-kink of the two-sided transforms, which depend on \eqn{|x|}). The Hermite coefficients
-\eqn{b_k = E[g(\mu + sU)\,he_k(U)]} come from one evaluation of \eqn{g} per distinct
-\eqn{(\mu, s)} pair, and Mehler's expansion
+Write \eqn{U} for a standard normal variable. For the built-in SKAT test the
+coefficients of \eqn{(\mu+sU)^2} in the normalized Hermite basis are
+\eqn{\mu^2+s^2}, \eqn{2\mu s}, and \eqn{\sqrt{2}s^2}. All higher orders vanish.
+For the built-in Fisher test we evaluate \eqn{-2\log(2\Phi(-|x|))} in compiled
+code. The composite 10-point Gauss-Legendre rule on \eqn{[-12,12]} uses panels
+no wider than 0.1 and splits where the argument of \eqn{g} is zero.
+Custom transformations use the same integration rule in R.
+
+For each distinct mean and scale we compute
+\eqn{b_k = E[g(\mu + sU)\,he_k(U)]}. Mehler's expansion
 \eqn{\mathrm{Cov}\{g(\mu_i + s_iU_i), g(\mu_j + s_jU_j)\} = \sum_k b_k(i)b_k(j)r_{ij}^k}
-runs to order 64. The truncated sum is the covariance of the projected transform, and its
-diagonal is the truncated variance; the sparse covariance carries the exact mixture
-variance on its diagonal instead, because the mixture formula does not apply to a variant
+uses orders through 64 for Fisher and custom transformations.
+For small Fisher shifts we use the null coefficients to evaluate the mean change
+directly, avoiding subtraction of nearly equal means.
+The sparse covariance uses the mixture variance on the diagonal
+because the off-diagonal formula does not apply to a variant
 with itself. Against a direct integration of every pairwise covariance on a 20-variant
 window with a near-duplicate pair, the weights of the normal approximation agree to
 \eqn{10^{-3}} of the largest weight and the sparse weights to \eqn{5 \times 10^{-3}}
@@ -110,15 +116,29 @@ For each approximation, weights are computed under two hypotheses:
 The function checks if g is the identity by comparing function bodies:
 \code{identical(body(g), body(function(x) x))}
 }
+\section{Numerical method}{
+
+The Burden APR calculation uses a symmetric factorization and checks the
+original residual. For transformed scores a Cholesky solve is used when
+the factor is well conditioned. Otherwise the solver retains eigenvalues
+above \eqn{10^{-10}} times the spectral radius. A modeled shift with
+relative projection residual above \eqn{10^{-7}}, or a zero-rank system,
+triggers a warning and equal weights for the affected scheme. The
+\code{weight_diagnostics} attribute records spectral and fallback solves.
+The positive-weight option clips negative components after the solve.
+It does not solve a constrained optimization problem.
+}
+
 \section{Computational Complexity}{
 
 \itemize{
-\item Burden/Liptak: O(n^3) for matrix inversion
+\item Burden/Liptak: O(n^3) for factorization
+\item Built-in SKAT: O(n^3) for matrix products and factorization
 \item Other tests: O(n_pairs * n_nodes * K + 4 * n^2 * K + n^3) where:
 \itemize{
 \item n = number of variants
 \item n_pairs = distinct (mean, scale) pairs, at most 2n + 1
-\item n_nodes = quadrature nodes per pair (2,410)
+\item n_nodes = quadrature nodes per pair (about 2,400)
 \item K = number of Hermite polynomial orders (64)
 \item Factor of 4 from the four Mehler sums (the null, the normal-approximation
 alternative, and two sparse components)
@@ -130,7 +150,7 @@ alternative, and two sparse components)
 
 \itemize{
 \item Bstar, PI, and M have compatible dimensions
-\item M is a valid correlation matrix (positive definite, diagonal = 1)
+\item M is a valid correlation matrix (positive semidefinite, diagonal = 1)
 \item 0 <= PI_i <= 1 for all i
 \item Bstar values are positive (standardized effect sizes)
 \item For non-Burden tests, g(mu + s U) is square-integrable under the normal density
@@ -152,14 +172,8 @@ and smooth except possibly at zero (see the details)
 
 \section{Performance Optimization}{
 
-The function uses several optimizations for improved performance:
-\itemize{
-\item H0 covariance matrices are cached to speed up repeated calls
-\item Fast path computation for independent variants (identity correlation)
-\item Caching can be controlled: \code{options(GLOWr.use_cache = TRUE/FALSE)}
-\item Cache can be cleared: \code{clear_glow_cache()}
-\item Cache status: \code{glow_cache_info()}
-}
+When the normal and sparse approximations give identical null
+covariance matrices, the two BE schemes share one factorization.
 }
 
 \examples{

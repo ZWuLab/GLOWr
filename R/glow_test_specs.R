@@ -73,7 +73,7 @@ default_test_specs <- function() {
     # --- SKAT: df=1, g(x) = x^2 ---
     list(
       family = "SKAT",
-      g = function(x) x^2,
+      g = .skat_transform,
       df = 1,
       weight_fns = list(
         optimal = Optimal_Weights_M,
@@ -95,7 +95,7 @@ default_test_specs <- function() {
     # --- Fisher: df=2, g(x) = g_GFisher_two(x, df) ---
     list(
       family = "Fisher",
-      g = function(x, df = 2) g_GFisher_two(x, df),
+      g = .fisher_transform,
       df = 2,
       weight_fns = list(
         optimal = Optimal_Weights_M,

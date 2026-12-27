@@ -11,14 +11,16 @@ get_B_auto(
   target_trait = NULL,
   target_SE = NULL,
   target_case_prop = NULL,
-  verbose = 1
+  verbose = 1,
+  target_sd = NULL
 )
 }
 \arguments{
 \item{training_data}{Either:
 \itemize{
 \item A data.frame with columns: MAF, BETA or (P/P_mlog10, N), and optionally rsID, CHR, POS.
-P_mlog10 represents -log10(p-value) and is preferred for extreme p-values.
+P_mlog10 represents -log10(p-value). When both columns are supplied,
+the wrapper fills missing or unusable P_mlog10 entries from P.
 \item An object of class \code{glow_training_data} from \code{\link{prepare_B_training_data}}
 }}
 
@@ -33,10 +35,7 @@ input, this parameter is required}
 \item{target_trait}{Character string specifying target trait type:
 "binary" or "continuous". If NULL (default), uses \code{training_trait}}
 
-\item{target_SE}{Numeric value or vector of standard errors for target data.
-Required when target_trait == "continuous" and p-value method is used.
-Can be a single value (applied to all variants) or a vector matching
-length of \code{target_MAF}}
+\item{target_SE}{Deprecated alias for \code{target_sd}.}
 
 \item{target_case_prop}{Numeric value or vector specifying the proportion of
 cases in target case-control study. Required when target_trait == "binary"
@@ -46,6 +45,9 @@ value or a vector matching length of \code{target_MAF}}
 
 \item{verbose}{Integer controlling verbosity: 0=silent, 1=warnings and
 summary (default), 2=detailed progress messages}
+
+\item{target_sd}{Supply this argument by name. Positive finite scalar giving the sample SD of the target
+phenotype. Required for continuous targets with the p-value method.}
 }
 \value{
 Numeric vector of predicted effect sizes (B) for each variant in
@@ -58,38 +60,12 @@ This function minimizes the number of required parameters and handles most
 common use cases automatically.
 }
 \details{
-\strong{Automatic Features:}
-
-This function automatically:
-\itemize{
-\item Detects available data (BETA vs P-values) and chooses appropriate method
-\item Extracts trait type from \code{glow_training_data} objects
-\item Uses target_trait = training_trait if not specified
-\item Selects best model using R-squared criterion
-\item Detects both statistical and biological outliers (but keeps them)
-}
-
-\strong{Default Settings:}
-\itemize{
-\item method = "auto" (use both methods if same trait + both data available, else pvalue)
-\item selection_criterion = "R2" (maximize explained variance)
-\item outlier_method = "both" (detect statistical + biological outliers)
-\item outlier_action = "flag" (report but don't remove outliers)
-\item return_full = FALSE (return simple vector)
-}
-
-\strong{When to Use:}
-
-Use this function when:
-\itemize{
-\item You're new to the GLOW framework
-\item You want quick results with minimal setup
-\item You trust automatic method selection
-\item You don't need detailed diagnostics
-}
-
-For more control, use \code{\link{get_B_advanced}} or \code{\link{get_B}}
-directly.
+This wrapper uses the training trait type as the default target type
+and flags statistical and biological outliers without removing them.
+It prefers p-values with sample sizes and otherwise uses compatible
+direct coefficients. Within a method, it minimizes the leave-one-out
+mean squared error of the predicted magnitude. Use \code{\link{get_B}}
+or \code{\link{get_B_advanced}} to select a method explicitly.
 }
 \section{Computational Complexity}{
 
@@ -125,7 +101,7 @@ B_estimates <- get_B_auto(
   training_data = my_gwas,
   training_trait = "continuous",
   target_MAF = seq(0.01, 0.4, by = 0.01),
-  target_SE = 0.05  # Single value for all variants
+  target_sd = 0.05  # Sample SD of the phenotype in the target study
 )
 
 # Example 3: Cross-trait estimation (continuous to binary)

@@ -14,19 +14,20 @@ filter_variants_ld(
 \arguments{
 \item{G}{Numeric matrix (n x p) of genotype dosage.}
 
-\item{ld_threshold}{Numeric correlation threshold. Pairs with
-|r| > ld_threshold are considered redundant (the threshold is on the absolute
-correlation, not on r squared). Default
-\code{glow_preprocessing_defaults()$ld_threshold}, 0.9.}
+\item{ld_threshold}{Absolute Pearson correlation cutoff in (0, 1].
+A value of 1 (default) skips pairwise pruning. Smaller values prune
+pairs with \eqn{|r|} strictly above the cutoff.}
 
-\item{remove_lindep}{Logical. If TRUE (default), also remove columns
-that are exact linear combinations of other columns after LD pruning.
-The columns are visited in order and a column is dropped when its
-residual after projection onto the kept columns before it has norm
-below \code{1e-07} times its own norm, which is the rule of \code{qr()}
-with its default tolerance. Prevents singularity in downstream Z-score
-computation and correlation matrices. Requires a matrix without
-missing values.}
+\item{remove_lindep}{Remove linearly dependent columns after pairwise
+pruning (default TRUE). The scan visits imputed,
+uncentered minor-allele dosages in input order. Project each column
+onto the span of the preceding retained columns. Drop it when the
+Euclidean norm of its residual is below \eqn{10^{-7}} times the
+original norm of that column. Requires complete data. This limits
+redundant directions in the weight calculation and duplicate evidence.
+Which column survives can depend on input order. Covariate adjustment
+can still produce singular score matrices. Set FALSE with a cutoff
+of 1 to retain all variable columns. Constants are always excluded.}
 
 \item{prefer_keep}{Character controlling which variant to keep when
 breaking ties in LD pruning. One of:

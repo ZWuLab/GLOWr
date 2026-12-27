@@ -189,7 +189,7 @@ GLOW_SKAT <- function(marg_score_stats, B, PI, ...) {
   # CRITICAL: This is where we define SKAT
   # Transformation function: g(x) = x^2 (SQUARING, not identity)
   # This is the defining characteristic of the SKAT test
-  g <- function(x) x^2
+  g <- .skat_transform
 
   # Degrees of freedom: 1 (NOT Inf, NOT 2)
   # This signals to omni_SgZ_test to use p.GFisher with df=1

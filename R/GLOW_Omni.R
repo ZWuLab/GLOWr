@@ -4,19 +4,21 @@
 #'
 #' @description
 #' Performs an omnibus test combining Burden, SKAT, and Fisher tests using the
-#' Cauchy Combination Test (CCT). The omnibus test adapts to different genetic
-#' architectures by combining multiple test statistics, providing robust power
-#' across various scenarios.
+#' Cauchy Combination Test (CCT). The final test can also include the
+#' two-sided p-values of the processed units, including collapsed groups.
 #'
 #' GLOW_Omni computes:
 #' 1. Burden test (optimal + equal weights)
 #' 2. SKAT test (optimal + equal weights)
 #' 3. Fisher test (optimal + equal weights)
-#' 4. CCT of SNV-level p-values (variant-level minimum p-value combination)
-#' 5. CCT combining all the above tests (final omnibus p-value)
+#' 4. CCT of processed-unit p-values
+#' 5. Weighted CCT of the individual set and processed-unit p-values
 #'
-#' The final omnibus p-value provides protection against model misspecification
-#' and is powerful across diverse genetic architectures.
+#' Choose the weights before examining the results. The default gives
+#' each set test and the single-variant CCT equal weight. Each GLOW CCT
+#' limits its individual inputs to 0.999 before transformation. The reported
+#' individual test probabilities retain their original values.
+#' See \code{\link{resolve_omnibus_weights}} for the formula.
 #'
 #' @details
 #' **Algorithm**:
@@ -27,7 +29,7 @@
 #' 2. Combines all individual test p-values via CCT (BSF omnibus).
 #' 3. Computes SNV-level CCT from marginal p-values (if
 #'    \code{include_snv_cct = TRUE}).
-#' 4. Combines individual + SNV CCT for final omnibus p-value.
+#' 4. Applies the chosen weights directly to the set and unit p-values.
 #'
 #' **Transformation Details**:
 #' - Scaled effect sizes: \eqn{B^* = \sqrt{diag(M_s)} \times B / s_0}
@@ -44,9 +46,6 @@
 #' - Row 16: Final omnibus CCT
 #'
 #' With custom \code{test_specs}, the number of rows varies.
-#'
-#' **Computational Complexity**: O(k * m^2) where k is number of weight
-#' schemes, m is number of variants
 #'
 #' @param marg_score_stats List output from \code{\link{getZ_marg_score}} or
 #'   \code{\link{getZ_marg_score_binary_SPA}} containing:
@@ -68,15 +67,27 @@
 #'   internally-assembled weight matrix to the result (forwarded from
 #'   \code{run_bsf_tests}). Rows: weight schemes; columns: variants.
 #' @param ... Additional arguments passed to \code{omni_SgZ_test} and weight
-#'   functions (e.g., method, nsim).
+#'   functions (e.g., method, nsim). An unresolved Burden contrast in a
+#'   mixed test produces NA in that row and a warning.
+#' @param omnibus_weights Relative weights in the final CCT. See
+#'   \code{\link{resolve_omnibus_weights}} for names, formulas and examples.
 #'
 #' @return A list with:
 #' \describe{
 #'   \item{STAT}{Matrix (n x 1) of test statistics. With default specs, n=16.}
 #'   \item{PVAL}{Matrix (n x 1) of p-values. Last row is the final omnibus.}
 #'   \item{test_names}{Character vector of row names.}
+#'   \item{omnibus_weights, effective_omnibus_weights}{With the final CCT,
+#'     the requested weights and the normalized weights used for the
+#'     available tests.}
+#'   \item{cct_input_cap}{Upper limit applied to each final CCT input.}
+#'   \item{cct_endpoints}{When present, positive-weight inputs equal to
+#'     zero or one before capping, by component name or unit index.}
 #'   \item{weights}{(Only when \code{return_weights = TRUE}.) Weight matrix
 #'     (n_schemes x p).}
+#'   \item{omitted_burden}{If applicable, names of omitted Burden rows.}
+#'   \item{weight_diagnostics}{If applicable, diagnostics by weight scheme
+#'     for spectral solves or incompatible modeled shifts.}
 #' }
 #'
 #' @references
@@ -122,7 +133,7 @@ GLOW_Omni <- function(marg_score_stats, B, PI,
                        test_specs = NULL,
                        include_snv_cct = TRUE,
                        return_weights = FALSE,
-                       ...) {
+                       ..., omnibus_weights = "equal") {
   # Input validation
   m <- nrow(marg_score_stats$M_Z)
 
@@ -148,6 +159,7 @@ GLOW_Omni <- function(marg_score_stats, B, PI,
     test_specs = specs,
     include_snv_cct = include_snv_cct,
     return_weights = return_weights,
+    omnibus_weights = omnibus_weights,
     ...
   )
 }
@@ -182,6 +194,8 @@ GLOW_Omni <- function(marg_score_stats, B, PI,
 #' @param return_weights Logical (default FALSE). If TRUE, attach the
 #'   internally-assembled weight matrix to the result (forwarded from
 #'   \code{run_bsf_tests}).
+#' @param omnibus_weights Relative weights in the final CCT. See
+#'   \code{\link{resolve_omnibus_weights}} for names, formulas and examples.
 #' @param ... Additional arguments passed to \code{run_bsf_tests}.
 #'
 #' @return Same structure as \code{\link{GLOW_Omni}}.
@@ -195,7 +209,7 @@ GLOW_Omni_byP <- function(Pvalues, Zsigns, M, Bstar, PI,
                             test_specs = NULL,
                             include_snv_cct = TRUE,
                             return_weights = FALSE,
-                            ...) {
+                            ..., omnibus_weights = "equal") {
   # Input validation
   m <- length(Pvalues)
 
@@ -230,6 +244,7 @@ GLOW_Omni_byP <- function(Pvalues, Zsigns, M, Bstar, PI,
     test_specs = specs,
     include_snv_cct = include_snv_cct,
     return_weights = return_weights,
+    omnibus_weights = omnibus_weights,
     ...
   )
 }

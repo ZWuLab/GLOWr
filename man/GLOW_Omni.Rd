@@ -11,7 +11,8 @@ GLOW_Omni(
   test_specs = NULL,
   include_snv_cct = TRUE,
   return_weights = FALSE,
-  ...
+  ...,
+  omnibus_weights = "equal"
 )
 }
 \arguments{
@@ -41,7 +42,11 @@ internally-assembled weight matrix to the result (forwarded from
 \code{run_bsf_tests}). Rows: weight schemes; columns: variants.}
 
 \item{...}{Additional arguments passed to \code{omni_SgZ_test} and weight
-functions (e.g., method, nsim).}
+functions (e.g., method, nsim). An unresolved Burden contrast in a
+mixed test produces NA in that row and a warning.}
+
+\item{omnibus_weights}{Relative weights in the final CCT. See
+\code{\link{resolve_omnibus_weights}} for names, formulas and examples.}
 }
 \value{
 A list with:
@@ -49,27 +54,38 @@ A list with:
 \item{STAT}{Matrix (n x 1) of test statistics. With default specs, n=16.}
 \item{PVAL}{Matrix (n x 1) of p-values. Last row is the final omnibus.}
 \item{test_names}{Character vector of row names.}
+\item{omnibus_weights, effective_omnibus_weights}{With the final CCT,
+the requested weights and the normalized weights used for the
+available tests.}
+\item{cct_input_cap}{Upper limit applied to each final CCT input.}
+\item{cct_endpoints}{When present, positive-weight inputs equal to
+zero or one before capping, by component name or unit index.}
 \item{weights}{(Only when \code{return_weights = TRUE}.) Weight matrix
 (n_schemes x p).}
+\item{omitted_burden}{If applicable, names of omitted Burden rows.}
+\item{weight_diagnostics}{If applicable, diagnostics by weight scheme
+for spectral solves or incompatible modeled shifts.}
 }
 }
 \description{
 Performs an omnibus test combining Burden, SKAT, and Fisher tests using the
-Cauchy Combination Test (CCT). The omnibus test adapts to different genetic
-architectures by combining multiple test statistics, providing robust power
-across various scenarios.
+Cauchy Combination Test (CCT). The final test can also include the
+two-sided p-values of the processed units, including collapsed groups.
 
 GLOW_Omni computes:
 \enumerate{
 \item Burden test (optimal + equal weights)
 \item SKAT test (optimal + equal weights)
 \item Fisher test (optimal + equal weights)
-\item CCT of SNV-level p-values (variant-level minimum p-value combination)
-\item CCT combining all the above tests (final omnibus p-value)
+\item CCT of processed-unit p-values
+\item Weighted CCT of the individual set and processed-unit p-values
 }
 
-The final omnibus p-value provides protection against model misspecification
-and is powerful across diverse genetic architectures.
+Choose the weights before examining the results. The default gives
+each set test and the single-variant CCT equal weight. Each GLOW CCT
+limits its individual inputs to 0.999 before transformation. The reported
+individual test probabilities retain their original values.
+See \code{\link{resolve_omnibus_weights}} for the formula.
 }
 \details{
 \strong{Algorithm}:
@@ -81,7 +97,7 @@ weights, then evaluates the weighted test statistic.
 \item Combines all individual test p-values via CCT (BSF omnibus).
 \item Computes SNV-level CCT from marginal p-values (if
 \code{include_snv_cct = TRUE}).
-\item Combines individual + SNV CCT for final omnibus p-value.
+\item Applies the chosen weights directly to the set and unit p-values.
 }
 
 \strong{Transformation Details}:
@@ -103,9 +119,6 @@ weights, then evaluates the weighted test statistic.
 }
 
 With custom \code{test_specs}, the number of rows varies.
-
-\strong{Computational Complexity}: O(k * m^2) where k is number of weight
-schemes, m is number of variants
 }
 \examples{
 \dontrun{

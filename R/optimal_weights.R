@@ -81,16 +81,22 @@
 #'
 #' \strong{Numerical integration and the expansion order:}
 #'
-#' Every expectation of \eqn{g} is a one-dimensional integral against the standard normal
-#' density. It is computed by a composite 10-point Gauss-Legendre rule on \eqn{[-12, 12]}
-#' with panels of width 0.1, cut at the point where the argument of \eqn{g} is zero (the
-#' kink of the two-sided transforms, which depend on \eqn{|x|}). The Hermite coefficients
-#' \eqn{b_k = E[g(\mu + sU)\,he_k(U)]} come from one evaluation of \eqn{g} per distinct
-#' \eqn{(\mu, s)} pair, and Mehler's expansion
+#' Write \eqn{U} for a standard normal variable. For the built-in SKAT test the
+#' coefficients of \eqn{(\mu+sU)^2} in the normalized Hermite basis are
+#' \eqn{\mu^2+s^2}, \eqn{2\mu s}, and \eqn{\sqrt{2}s^2}. All higher orders vanish.
+#' For the built-in Fisher test we evaluate \eqn{-2\log(2\Phi(-|x|))} in compiled
+#' code. The composite 10-point Gauss-Legendre rule on \eqn{[-12,12]} uses panels
+#' no wider than 0.1 and splits where the argument of \eqn{g} is zero.
+#' Custom transformations use the same integration rule in R.
+#'
+#' For each distinct mean and scale we compute
+#' \eqn{b_k = E[g(\mu + sU)\,he_k(U)]}. Mehler's expansion
 #' \eqn{\mathrm{Cov}\{g(\mu_i + s_iU_i), g(\mu_j + s_jU_j)\} = \sum_k b_k(i)b_k(j)r_{ij}^k}
-#' runs to order 64. The truncated sum is the covariance of the projected transform, and its
-#' diagonal is the truncated variance; the sparse covariance carries the exact mixture
-#' variance on its diagonal instead, because the mixture formula does not apply to a variant
+#' uses orders through 64 for Fisher and custom transformations.
+#' For small Fisher shifts we use the null coefficients to evaluate the mean change
+#' directly, avoiding subtraction of nearly equal means.
+#' The sparse covariance uses the mixture variance on the diagonal
+#' because the off-diagonal formula does not apply to a variant
 #' with itself. Against a direct integration of every pairwise covariance on a 20-variant
 #' window with a near-duplicate pair, the weights of the normal approximation agree to
 #' \eqn{10^{-3}} of the largest weight and the sparse weights to \eqn{5 \times 10^{-3}}
@@ -113,14 +119,26 @@
 #' The function checks if g is the identity by comparing function bodies:
 #' \code{identical(body(g), body(function(x) x))}
 #'
+#' @section Numerical method:
+#' The Burden APR calculation uses a symmetric factorization and checks the
+#' original residual. For transformed scores a Cholesky solve is used when
+#' the factor is well conditioned. Otherwise the solver retains eigenvalues
+#' above \eqn{10^{-10}} times the spectral radius. A modeled shift with
+#' relative projection residual above \eqn{10^{-7}}, or a zero-rank system,
+#' triggers a warning and equal weights for the affected scheme. The
+#' \code{weight_diagnostics} attribute records spectral and fallback solves.
+#' The positive-weight option clips negative components after the solve.
+#' It does not solve a constrained optimization problem.
+#'
 #' @section Computational Complexity:
 #' \itemize{
-#'   \item Burden/Liptak: O(n^3) for matrix inversion
+#'   \item Burden/Liptak: O(n^3) for factorization
+#'   \item Built-in SKAT: O(n^3) for matrix products and factorization
 #'   \item Other tests: O(n_pairs * n_nodes * K + 4 * n^2 * K + n^3) where:
 #'     \itemize{
 #'       \item n = number of variants
 #'       \item n_pairs = distinct (mean, scale) pairs, at most 2n + 1
-#'       \item n_nodes = quadrature nodes per pair (2,410)
+#'       \item n_nodes = quadrature nodes per pair (about 2,400)
 #'       \item K = number of Hermite polynomial orders (64)
 #'       \item Factor of 4 from the four Mehler sums (the null, the normal-approximation
 #'         alternative, and two sparse components)
@@ -130,7 +148,7 @@
 #' @section Assumptions:
 #' \itemize{
 #'   \item Bstar, PI, and M have compatible dimensions
-#'   \item M is a valid correlation matrix (positive definite, diagonal = 1)
+#'   \item M is a valid correlation matrix (positive semidefinite, diagonal = 1)
 #'   \item 0 <= PI_i <= 1 for all i
 #'   \item Bstar values are positive (standardized effect sizes)
 #'   \item For non-Burden tests, g(mu + s U) is square-integrable under the normal density
@@ -148,14 +166,8 @@
 #' }
 #'
 #' @section Performance Optimization:
-#' The function uses several optimizations for improved performance:
-#' \itemize{
-#'   \item H0 covariance matrices are cached to speed up repeated calls
-#'   \item Fast path computation for independent variants (identity correlation)
-#'   \item Caching can be controlled: \code{options(GLOWr.use_cache = TRUE/FALSE)}
-#'   \item Cache can be cleared: \code{clear_glow_cache()}
-#'   \item Cache status: \code{glow_cache_info()}
-#' }
+#' When the normal and sparse approximations give identical null
+#' covariance matrices, the two BE schemes share one factorization.
 #'
 #' @examples
 #' \dontrun{
@@ -210,11 +222,6 @@ Optimal_Weights_M <- function(g, Bstar, PI, M, is.posi.wts = TRUE) {
   MU <- as.matrix(Bstar * PI)  # Mean of theta: E[theta_i] = Bstar_i * PI_i
   V <- c(Bstar^2 * PI * (1 - PI))  # Variance of theta: Var[theta_i] = Bstar_i^2 * PI_i * (1 - PI_i)
 
-  # Calculate marginal means and covariances when effects are random
-  MMU <- M %*% MU  # Marginal means: E[Z_i] under random effects
-  # Marginal variance: Var[Z] = M + M*diag(V)*M (fast computation for diagonal V)
-  MVM <- t(M * V) %*% M  # M * diag(V) * M, exploiting diagonal structure of V
-
   # Check if this is a Burden/Liptak test (g is identity function)
   if (identical(body(g), body(function(x) x))) {
     # --- Special case: Burden/Liptak test ---
@@ -225,10 +232,7 @@ Optimal_Weights_M <- function(g, Bstar, PI, M, is.posi.wts = TRUE) {
 
     # APE weights: Account for correlation and variance
     # wts_APE = (I + diag(V) * M)^{-1} * MU
-    wts_APE <- safe_matrix_inverse(
-      diag(length(MU)) + diag(V) %*% M,
-      "APE weight calculation for Burden test"
-    ) %*% MU
+    wts_APE <- .burden_apr(M, V, MU)
 
     # Apply positive weights constraint if requested
     if (is.posi.wts) {
@@ -266,21 +270,7 @@ Optimal_Weights_M <- function(g, Bstar, PI, M, is.posi.wts = TRUE) {
     ## sparse pairs (Bstar_i, 1): see .optimal_weight_moments()
     mom <- .optimal_weight_moments(g, Bstar, PI, M)
 
-    # Weights under the normal approximation (BE: the null covariance; APE: the alternative's)
-    wts_BE_N <- get_wts(mom$Sigma_BE_N, mom$r_N, is.posi.wts)
-    wts_APE_N <- get_wts(mom$Sigma_APE_N, mom$r_N, is.posi.wts)
-
-    # Weights under the sparse mixture approximation
-    wts_BE_sparse <- get_wts(mom$Sigma_BE_sparse, mom$r_sparse, is.posi.wts)
-    wts_APE_sparse <- get_wts(mom$Sigma_APE_sparse, mom$r_sparse, is.posi.wts)
-
-    # Return all four sets of weights
-    return(list(
-      wts_BE_N = wts_BE_N$w_normalized,
-      wts_APE_N = wts_APE_N$w_normalized,
-      wts_BE_sparse = wts_BE_sparse$w_normalized,
-      wts_APE_sparse = wts_APE_sparse$w_normalized
-    ))
+    .family_weights(mom, is.posi.wts)
   }
 }
 
@@ -323,7 +313,7 @@ Optimal_Weights_M <- function(g, Bstar, PI, M, is.posi.wts = TRUE) {
 #' across different scenarios.
 #'
 #' @section Computational Complexity:
-#' O(n^3) for matrix inversion where n = length(r)
+#' O(n^3) for matrix factorization where n = length(r)
 #'
 #' @section Assumptions:
 #' \itemize{
@@ -348,8 +338,21 @@ Optimal_Weights_M <- function(g, Bstar, PI, M, is.posi.wts = TRUE) {
 #' @keywords internal
 #' @noRd
 get_wts <- function(Sigma, r, is.posi.wts = TRUE) {
-  # Compute optimal weights: w = Sigma^{-1} * r
-  w <- safe_matrix_inverse(Sigma, "optimal weight calculation") %*% r
+  fit <- .solve_weight_system(Sigma, r)
+  .normalize_weight_solution(fit$w, is.posi.wts)
+}
+
+#' Apply the requested sign constraint and normalization to a single solution
+#' @param w Raw weight column.
+#' @param is.posi.wts Whether to truncate negative entries.
+#' @return Raw clipped and mean-absolute-normalized weights.
+#' @details Operates on a single column in linear time.
+#' @examples
+#' \dontrun{
+#' .normalize_weight_solution(matrix(1:2), TRUE)
+#' }
+#' @noRd
+.normalize_weight_solution <- function(w, is.posi.wts) {
 
   # Apply positive weights constraint if requested
   if (is.posi.wts) {
@@ -1156,7 +1159,13 @@ Var_T_mix <- function(g, mu, pi) {
 .optimal_weight_moments <- function(g, Bstar, PI, M, ORD = 1:64) {
   n <- length(Bstar)
   ORD <- .check_ord(ORD)
-  K <- max(ORD)
+  # With no requested order below three the covariance sum is zero.
+  # Keep the general calculation for that unusual subset of orders.
+  quadratic <- identical(g, .skat_transform)
+  fisher <- identical(g, .fisher_transform)
+  if (quadratic && any(ORD <= 2L)) ORD <- ORD[ORD <= 2L]
+  # The mean calculation needs enough orders even for a short covariance sum.
+  K <- if (fisher) max(24L, ORD) else max(ORD)
 
   # The normal approximation: Z~ ~ N(MMU, M + MVM), handled as MMU_i + s_i U_i with
   # U ~ N(0, R), R the correlation matrix of M + MVM (the expansion needs a correlation)
@@ -1179,7 +1188,7 @@ Var_T_mix <- function(g, mu, pi) {
   # series in M, the same matrix that the sparse scheme uses as its null component) and
   # the alternative covariance (the series in R with the stretched coefficients)
   r_N <- B_N[1L, ] - b0[1L]
-  Sigma_null <- .mehler_sum(B0, B0, M, ORD)
+  Sigma_null <- if (quadratic && 2L %in% ORD) 2 * M^2 else .mehler_sum(B0, B0, M, ORD)
   Sigma_APE_N <- .mehler_sum(B_N, B_N, R_tilde, ORD)
 
   # Sparse mixture: Z_i = Z_0i + Bstar_i C_i, C_i ~ Bernoulli(PI_i); the off-diagonals
@@ -1193,10 +1202,22 @@ Var_T_mix <- function(g, mu, pi) {
   E0 <- b0[1L]
   Var1 <- tab$Var[1L + n + seq_len(n)]
   Var0 <- tab$Var[1L]
-  diag(Sigma_APE_sparse) <- (1 - PI) * Var0 + PI * Var1 + PI * (1 - PI) * (E1 - E0)^2
+  sparse_shift <- E1 - E0
+  if (quadratic || fisher) {
+    # Form the additional variance directly. SD_tilde^2 - 1 can round to zero.
+    extra <- drop((M^2) %*% V)
+    if (quadratic) {
+      r_N <- MMU^2 + extra
+      sparse_shift <- Bstar^2
+    } else {
+      r_N <- .fisher_mean_shift(MMU, extra, r_N, b0)
+      sparse_shift <- .fisher_mean_shift(Bstar, numeric(n), sparse_shift, b0)
+    }
+  }
+  diag(Sigma_APE_sparse) <- (1 - PI) * Var0 + PI * Var1 + PI * (1 - PI) * sparse_shift^2
   Sigma_BE_sparse <- Sigma_null
   diag(Sigma_BE_sparse) <- Var0
-  r_sparse <- PI * (E1 - E0)
+  r_sparse <- PI * sparse_shift
 
   list(r_N = r_N, Sigma_BE_N = Sigma_null, Sigma_APE_N = Sigma_APE_N,
        r_sparse = r_sparse, Sigma_BE_sparse = Sigma_BE_sparse,

@@ -67,18 +67,19 @@ flip_alleles <- function(G) {
 #' Optionally also removes linearly dependent columns, in column order.
 #'
 #' @param G Numeric matrix (n x p) of genotype dosage.
-#' @param ld_threshold Numeric correlation threshold. Pairs with
-#'   |r| > ld_threshold are considered redundant (the threshold is on the absolute
-#'   correlation, not on r squared). Default
-#'   \code{glow_preprocessing_defaults()$ld_threshold}, 0.9.
-#' @param remove_lindep Logical. If TRUE (default), also remove columns
-#'   that are exact linear combinations of other columns after LD pruning.
-#'   The columns are visited in order and a column is dropped when its
-#'   residual after projection onto the kept columns before it has norm
-#'   below \code{1e-07} times its own norm, which is the rule of \code{qr()}
-#'   with its default tolerance. Prevents singularity in downstream Z-score
-#'   computation and correlation matrices. Requires a matrix without
-#'   missing values.
+#' @param ld_threshold Absolute Pearson correlation cutoff in (0, 1].
+#'   A value of 1 (default) skips pairwise pruning. Smaller values prune
+#'   pairs with \eqn{|r|} strictly above the cutoff.
+#' @param remove_lindep Remove linearly dependent columns after pairwise
+#'   pruning (default TRUE). The scan visits imputed,
+#'   uncentered minor-allele dosages in input order. Project each column
+#'   onto the span of the preceding retained columns. Drop it when the
+#'   Euclidean norm of its residual is below \eqn{10^{-7}} times the
+#'   original norm of that column. Requires complete data. This limits
+#'   redundant directions in the weight calculation and duplicate evidence.
+#'   Which column survives can depend on input order. Covariate adjustment
+#'   can still produce singular score matrices. Set FALSE with a cutoff
+#'   of 1 to retain all variable columns. Constants are always excluded.
 #' @param prefer_keep Character controlling which variant to keep when
 #'   breaking ties in LD pruning. One of:
 #'   \itemize{
@@ -127,16 +128,16 @@ flip_alleles <- function(G) {
 filter_variants_ld <- function(G, ld_threshold = glow_preprocessing_defaults()$ld_threshold,
                                remove_lindep = TRUE,
                                prefer_keep = "lower_maf") {
+  .validate_ld_settings(ld_threshold, remove_lindep)
   stopifnot(is.matrix(G), is.numeric(G))
-  stopifnot(ld_threshold > 0 && ld_threshold <= 1)
   prefer_keep <- match.arg(prefer_keep, c("lower_maf", "higher_maf", "first"))
 
   p <- ncol(G)
   n <- nrow(G)
-  if (p <= 1) return(seq_len(p))
+  if (p == 0L) return(seq_len(p))
 
   # Compute MAF for tie-breaking (needed for "lower_maf" and "higher_maf")
-  MAF <- if (prefer_keep != "first") {
+  MAF <- if (ld_threshold < 1 && prefer_keep != "first") {
     af <- colMeans(G, na.rm = TRUE) / 2
     pmin(af, 1 - af)
   } else {
@@ -156,13 +157,13 @@ filter_variants_ld <- function(G, ld_threshold = glow_preprocessing_defaults()$l
     Gc <- G - rep(col_means, each = n)     # column-major: each mean repeated n times
     col_vars <- colSums(Gc * Gc) / (n - 1)
   }
-  zero_var <- col_vars < .Machine$double.eps
+  zero_var <- !is.finite(col_vars) | col_vars < .Machine$double.eps
 
   if (all(zero_var)) return(integer(0))
 
   # Only compute correlation among variable columns
   var_idx <- which(!zero_var)
-  if (length(var_idx) <= 1) {
+  if (ld_threshold == 1 || length(var_idx) <= 1) {
     keep <- var_idx
   } else {
     if (has_na) {
@@ -607,4 +608,16 @@ aggregate_B_PI <- function(B, PI, collapse_result) {
     is_collapsed = is_collapsed,
     agg_method = agg_method
   )
+}
+
+# Validate both switches before doing any genotype computations.
+.validate_ld_settings <- function(ld_threshold, remove_lindep) {
+  if (!is.numeric(ld_threshold) || length(ld_threshold) != 1L ||
+      !is.finite(ld_threshold) || ld_threshold <= 0 || ld_threshold > 1) {
+    stop("ld_threshold must be a number in (0, 1].", call. = FALSE)
+  }
+  if (!is.logical(remove_lindep) || length(remove_lindep) != 1L || is.na(remove_lindep)) {
+    stop("remove_lindep must be TRUE or FALSE.", call. = FALSE)
+  }
+  invisible(NULL)
 }

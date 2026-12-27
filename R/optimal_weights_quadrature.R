@@ -10,6 +10,8 @@
 #          one matrix sum (.mehler_sum). Design and verification:
 #
 # INTERNAL HELPERS:
+#   - .skat_transform(), .fisher_transform()   built-in transformations
+#   - .quadratic_table()   exact moments for the built-in SKAT transformation
 #   - .gl_rule()           Gauss-Legendre nodes and weights on [-1, 1], cached
 #   - .normal_nodes()      the composite rule's nodes and weights, cut at a point
 #   - .hermite_functions() he_k(u) = He_k(u) / sqrt(k!), k = 0..K, by recurrence
@@ -155,6 +157,62 @@
   list(b = b, Eg2 = Eg2, Var = Var)
 }
 
+# Only these package closures select specialized moment calculations.
+# Preserve the supplied function and its environment for every custom test.
+.skat_transform <- function(x) x^2
+.fisher_transform <- function(x, df = 2) g_GFisher_two(x, df)
+
+#' Exact moments of a squared normal variable
+#'
+#' For standard normal U, expand (mu + s U)^2 in the orthonormal basis
+#' 1, U, (U^2 - 1) / sqrt(2). All orders above two vanish. The variance
+#' and second moment always use all coefficients, even for K below two.
+#' @param mu,s Finite vectors of means and positive scales.
+#' @param K Largest requested Hermite order.
+#' @return The coefficient matrix and vectors of second moments and variances.
+#' @keywords internal
+#' @noRd
+.quadratic_table <- function(mu, s, K) {
+  mean_square <- mu^2 + s^2
+  variance <- 4 * (mu * s)^2 + 2 * s^4
+  b <- matrix(0, K + 1L, length(mu))
+  b[1L, ] <- mean_square
+  if (K >= 1L) b[2L, ] <- 2 * mu * s
+  if (K >= 2L) b[3L, ] <- sqrt(2) * s^2
+  list(b = b, Eg2 = variance + mean_square^2, Var = variance)
+}
+
+#' Evaluate small changes in the mean of the two-sided Fisher transform
+#'
+#' For X normal with mean mu and variance 1 + v, the generating function
+#' \eqn{E[\exp(t X - t^2/2)] = \exp(\mu t + v t^2/2)} gives the recurrence below for
+#' \eqn{h_k = E[he_k(X)]}. The k=0 term cancels the null mean and odd null
+#' coefficients vanish. This expansion is used only for mu^2 + v <= 0.01.
+#' At least 24 orders are available independently of the covariance orders.
+#' @param mu,extra Means and nonnegative extra variances.
+#' @param delta Directly subtracted mean shifts, retained outside the small region.
+#' @param b0 Null coefficients starting with order zero.
+#' @return A numeric vector of mean differences.
+#' @keywords internal
+#' @noRd
+.fisher_mean_shift <- function(mu, extra, delta, b0) {
+  small <- mu^2 + extra <= 0.01
+  if (!any(small)) return(delta)
+  m <- mu[small]
+  v <- extra[small]
+  prev <- rep(1, length(m))
+  cur <- m
+  shift <- numeric(length(m))
+  for (k in 2:24) {
+    next_term <- (m * cur + sqrt(k - 1L) * v * prev) / sqrt(k)
+    if (k %% 2L == 0L) shift <- shift + next_term * b0[k + 1L]
+    prev <- cur
+    cur <- next_term
+  }
+  delta[small] <- shift
+  delta
+}
+
 #' Hermite moments for vectors of means and scales, each distinct pair once
 #'
 #' Pairs are matched exactly (both doubles at 17 significant digits), so the null pair
@@ -174,11 +232,26 @@
   uk <- unique(key)
   idx <- match(key, uk)
   first <- match(uk, key)
-  mom <- lapply(first, function(i) .hermite_moments(g, mu[i], s[i], K))
-  B <- matrix(unlist(lapply(mom, `[[`, "b")), nrow = K + 1L)
-  list(b = B[, idx, drop = FALSE],
-       Eg2 = vapply(mom, `[[`, 0, "Eg2")[idx],
-       Var = vapply(mom, `[[`, 0, "Var")[idx])
+  if (identical(g, .skat_transform) || identical(g, .fisher_transform)) {
+    if (any(!is.finite(mu)) || any(!is.finite(s)) || any(s <= 0)) {
+      stop("The mean must be finite and the scale finite and positive.", call. = FALSE)
+    }
+    if (identical(g, .skat_transform)) {
+      tab <- .quadratic_table(mu[first], s[first], K)
+    } else {
+      rule <- .gl_rule()
+      tab <- .fisher_hermite_cpp(mu[first], s[first], K, rule$x, rule$w)
+    }
+    if (!all(is.finite(tab$b)) || !all(is.finite(tab$Eg2)) || !all(is.finite(tab$Var))) {
+      stop("A moment of g(mu + s U) is not finite.", call. = FALSE)
+    }
+  } else {
+    mom <- lapply(first, function(i) .hermite_moments(g, mu[i], s[i], K))
+    tab <- list(b = matrix(unlist(lapply(mom, "[[", "b")), nrow = K + 1L),
+                Eg2 = vapply(mom, "[[", 0, "Eg2"),
+                Var = vapply(mom, "[[", 0, "Var"))
+  }
+  list(b = tab$b[, idx, drop = FALSE], Eg2 = tab$Eg2[idx], Var = tab$Var[idx])
 }
 
 #' Mehler's sum over the orders

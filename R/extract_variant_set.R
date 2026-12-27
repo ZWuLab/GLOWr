@@ -76,6 +76,9 @@
 #'
 #' @return A \code{glow_variant_set} S3 object, or NULL if the region
 #'   has fewer than \code{filter_spec$min_variants} qualifying variants.
+#'   The logical vector \code{biallelic} indicates which columns of
+#'   \code{G} have exactly two alleles in the GDS record. For diploid
+#'   biallelic variants, \code{G} gives the imputed REF dosage.
 #'
 #' @details
 #' Cost: with a prebuilt index, locating a region costs two binary searches on
@@ -259,6 +262,7 @@ extract_variant_set <- function(gds,
     list(
       G = G,
       variant_info = variant_info,
+      biallelic = lengths(allele_split) == 2L,
       annotations = annotations,
       region = region,
       filter_spec = filter_spec,
@@ -671,14 +675,14 @@ compute_annotation_medians <- function(gds,
   set_variant_filter(narrow_ids, narrow_sel)
 
   # ---- 7. Compute AF via seqAlleleFreq (memory-efficient, no dosage read) ----
-  # ref.allele = 1L returns alt allele frequency, matching
-  # colMeans($dosage, na.rm=TRUE) / 2.
+  # ref.allele = 1L returns the first ALT frequency. For diploid biallelic
+  # data, $dosage counts REF so its mean divided by two is the complement.
   af_alt <- SeqArray::seqAlleleFreq(gds, ref.allele = 1L, verbose = FALSE)
   MAF <- pmin(af_alt, 1 - af_alt)
 
   # ---- 8. Compute MAC from AF and sample count ----
-  # round(2 * n_total * af_alt) equals colSums(G_imputed) where
-  # G_imputed has NAs replaced by 2*af_alt. See .impute_geno_vset().
+  # Fold the expected ALT count to MAC. It agrees with the folded mean-imputed
+  # REF count in a diploid biallelic sample (up to numerical rounding).
   n_total <- length(SeqArray::seqGetData(gds, "sample.id"))
   MAC_raw <- as.integer(round(2 * n_total * af_alt))
   MAC <- pmin(MAC_raw, 2L * as.integer(n_total) - MAC_raw)
@@ -720,9 +724,7 @@ compute_annotation_medians <- function(gds,
       G <- G[reorder_idx, , drop = FALSE]
     }
 
-    # Impute missing dosages. The AF values that drive imputation match
-    # af_alt[keep] up to floating-point identity with colMeans(G, na.rm=TRUE)/2,
-    # so the returned MAF/MAC (from steps 7-8) remain correct.
+    # Impute on the input REF dosage scale before minor-allele orientation.
     geno_info <- .impute_geno_vset(G, method = impute_method)
     G <- geno_info$G
   }

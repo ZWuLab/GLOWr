@@ -14,7 +14,9 @@ marginal_scan(
   missing_imputation = "mean",
   output_csv = NULL,
   n_cores = 1L,
-  verbose = 1
+  verbose = 1,
+  score_output = c("ref", "minor"),
+  z_scale = 1
 )
 }
 \arguments{
@@ -52,6 +54,23 @@ with a threaded BLAS should set \code{OPENBLAS_NUM_THREADS=1} to avoid
 oversubscription.}
 
 \item{verbose}{Integer verbosity level (0=silent, 1=progress, 2=detailed).}
+
+\item{score_output}{The allele whose copies the scores count. The default
+\code{"ref"} counts the REF allele, which is the dosage that the GDS file
+stores, and returns the columns listed under Value. For diploid biallelic
+data with mean imputation, \code{"minor"} counts the less frequent allele
+in the analysis sample (REF at a tie). It returns the same columns, now
+for the minor allele and without the multiplier \code{z_scale}, and
+appends \code{counted}, \code{other}, \code{counted_frequency},
+\code{flipped_from_ref}, \code{z_scale}, and standard and SPA Z and P
+columns with \code{_raw} and \code{_cal} suffixes. An unavailable
+SPA score is missing. With \code{"minor"} the scan stops at a record
+that is not biallelic, whose REF or ALT allele is unknown, or that has
+no called genotype in the analysis sample.}
+
+\item{z_scale}{Positive multiplier for the calibrated Z scores, typically
+the reciprocal square root of the inflation factor. Default 1. A value
+other than 1 requires \code{score_output = "minor"}.}
 }
 \value{
 A data.frame with class "glow_marginal_scan" containing columns:

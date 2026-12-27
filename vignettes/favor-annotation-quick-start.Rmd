@@ -78,7 +78,7 @@ space for the aGDS.
 The call for one chromosome of chip data is one line per argument. Replace the three paths
 with your own. The example does not create them.
 
-```{r call}
+```{r call, eval=FALSE}
 res <- annotate_favor(
   variants      = "genotypes/chr22.gds",          # your GDS, one chromosome
   favor_db_path = "/path/to/FAVOR2.0",            # the FAVOR 2.0 directory, or the v1 chunk directory
@@ -122,7 +122,7 @@ request `output_csv` when you need the keys.
 Two checks confirm that the call worked: the outcome counts in the returned table, and the
 same counts read back from the aGDS. Read the outcome table first:
 
-```{r check}
+```{r check, eval=FALSE}
 table(res$match_tier)
 table(res$rsid_check)
 ```
@@ -145,7 +145,7 @@ table(res$rsid_check)
 
 Then confirm that the aGDS carries the annotation. The counts must equal those of `res`:
 
-```{r agds}
+```{r agds, eval=FALSE}
 g <- SeqArray::seqOpen("genotypes_favor/chr22.gds")
 table(SeqArray::seqGetData(g, "annotation/info/favor_match_tier"))
 table(SeqArray::seqGetData(g, "annotation/info/favor_rsid_check"))

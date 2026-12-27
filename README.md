@@ -49,9 +49,9 @@ Fisher-type combination p-values.
 remotes::install_github("ZWuLab/GLOWr")
 ```
 
-GLOWr depends on **GFisher** (`ZWuLab/GFisher`). The GitHub install resolves it
-automatically via the `Remotes:` field in `DESCRIPTION`; no separate step is
-needed. For a from-source install you may need to install GFisher first:
+GLOWr requires **GFisher 0.4.0 or later**. See [NEWS.md](NEWS.md) for changes
+to variant filtering, effect-size models, and omnibus p-values since 0.3.8.
+To install the dependency explicitly, install GFisher first.
 
 ```r
 remotes::install_github("ZWuLab/GFisher")
@@ -60,7 +60,7 @@ remotes::install_github("ZWuLab/GLOWr")
 
 ### System Requirements
 
-- R >= 3.5.0
+- R >= 4.3.0, as required by GFisher
 - A C++ compiler (the package compiles RcppArmadillo code)
 
 ### Optional Dependencies
@@ -83,9 +83,8 @@ BiocManager::install(c("gdsfmt", "SeqArray", "SNPRelate"))
 
 The set-level tests take per-variant score statistics together with the
 optimal-weight inputs `B` (allelic effect sizes) and `PI` (variant-importance
-prior). In a real analysis `B` and `PI` are *estimated* from training data with
-`get_B()` / `get_PI()` (see the vignettes); the toy values below stand in only to
-show the call shape.
+scores). In a real analysis, estimate `B` and `PI` from training data with
+`get_B()` and `get_PI()` (see the vignettes). The values below illustrate the call.
 
 ```r
 library(GLOWr)

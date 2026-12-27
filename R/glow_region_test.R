@@ -97,8 +97,22 @@
 #'   exclusive with \code{b_model}.
 #' @param b_model A \code{glow_B_model} (from \code{\link{train_B_model}} /
 #'   \code{\link{load_B_model}}). Mutually exclusive with \code{b_func}.
-#' @param ld_threshold Numeric. LD-pruning threshold on the absolute correlation
-#'   (default \code{glow_preprocessing_defaults()$ld_threshold}, 0.9).
+#'   For p-value fits the analysis uses the case fraction or the continuous
+#'   phenotype SD from the aligned null-model sample. Direct effects retain
+#'   their original scale, so a direct beta fit must have been trained on the
+#'   trait type of \code{null_model}. The call stops otherwise, before it
+#'   reads the region.
+#' @param omnibus_weights Final CCT weights. See \code{\link{resolve_omnibus_weights}}.
+#'   Evidence records the request, effective normalized weights, omitted
+#'   Burden tests and numerical diagnostics. When positive-weight inputs
+#'   are exactly 0 or 1, \code{cct_endpoints} records their values by
+#'   component name or processed unit index before applying the
+#'   \code{cct_input_cap} of 0.999.
+#' @param ld_threshold Absolute Pearson correlation cutoff in (0, 1].
+#'   A value of 1 (default) skips pairwise pruning. Smaller values prune
+#'   pairs with \eqn{|r|} strictly above the cutoff.
+#' @param remove_lindep Remove linearly dependent columns after pairwise
+#'   pruning (default TRUE). See \code{\link{filter_variants_ld}}.
 #' @param mac_threshold Integer. MAC threshold for rare-variant collapsing, variants with
 #'   MAC strictly below it (default \code{glow_preprocessing_defaults()$mac_threshold}, 10).
 #' @param collapse_method Character. B/PI aggregation method for collapsed groups
@@ -119,6 +133,19 @@
 #'   combines (and the evidence-packet \code{Z_standard}/\code{Z_SPA}); the
 #'   correlation \code{M_Z} is invariant to a uniform Z rescaling and
 #'   \code{M_s}/\code{s0} are left untouched. \code{z_scale = 1} is a no-op.
+#'   The embedded STAAR comparison also scales the score numerators by
+#'   \code{z_scale}, retaining the fitted null covariance. This requires a
+#'   binomial or Gaussian \code{STAAR::fit_null_glm} when the multiplier
+#'   differs from one. The STAAR columns then report a modified comparison
+#'   using the same calibration factor as GLOW. With a Gaussian model, the
+#'   t statistic that STAAR's ACAT-V test computes for an individual common
+#'   variant keeps the residual variance of the unscaled fit in its
+#'   denominator, so its square is \code{z_scale^2} times the unscaled one
+#'   only up to a relative difference of at most the fraction of the residual
+#'   variance that the variant explains. The Burden and SKAT statistics, and
+#'   every statistic of a binomial model, are rescaled exactly. STAAR uses
+#'   ordinary scores even if GLOW uses SPA. Use \code{z_scale = 1} for
+#'   native STAAR.
 #' @param staar STAAR context, or NULL (default) for GLOW only. When non-NULL, a
 #'   list with \code{null_model} (a \code{STAAR::fit_null_glm} object),
 #'   \code{anno_cols} (character vector of annotation column names, a subset of
@@ -228,7 +255,11 @@ glow_region_test <- function(gds, region, filter_spec,
                              region_summary = FALSE,
                              variant_index = NULL,
                              verbose = 0,
-                             debug_errors = FALSE) {
+                             debug_errors = FALSE,
+                             remove_lindep = TRUE,
+                             omnibus_weights = "equal") {
+  .validate_ld_settings(ld_threshold, remove_lindep)
+  .resolve_weights(omnibus_weights, .default_components())
 
   # ---- Caller-contract validation (fail fast on misuse) ----
   if (!is.logical(debug_errors) || length(debug_errors) != 1L || is.na(debug_errors)) {
@@ -239,6 +270,13 @@ glow_region_test <- function(gds, region, filter_spec,
   if (n_b_sources != 1L) {
     stop("Exactly one of `b_func`, `b_model` must be provided (got ",
          n_b_sources, ").")
+  }
+  if (!is.null(b_model)) {
+    # A direct beta fit serves only the trait type it was trained on. predict_B() makes this
+    # check for each region, inside the tryCatch below, where a scan would record the same
+    # error for every region. Making it here stops the call once, with the reason.
+    b_fit <- .B_resolve_fit(b_model)
+    .check_beta_trait(b_fit$method, b_fit$training_trait, null_model$trait)
   }
   if (!is.numeric(z_scale) || length(z_scale) != 1L || !is.finite(z_scale) ||
       z_scale <= 0) {
@@ -261,6 +299,7 @@ glow_region_test <- function(gds, region, filter_spec,
            "'xihaoli/STAAR')) or pass staar = NULL for GLOW only.")
     }
     .validate_staar_context(staar, pi_features)
+    staar$null_model <- .staar_score_model(staar$null_model, z_scale)
   }
 
   # NULL-/error-return template keeps the contract uniform.
@@ -294,11 +333,20 @@ glow_region_test <- function(gds, region, filter_spec,
       PI_features       = pi_features,
       reference_medians = reference_medians,
       ld_threshold      = ld_threshold,
+      remove_lindep     = remove_lindep,
       mac_threshold     = mac_threshold,
       collapse_method   = collapse_method,
       verbose           = verbose
     )
     if (!is.null(b_func)) prep_args$B_func <- b_func else prep_args$B_model <- b_model
+    if (!is.null(b_model)) {
+      prep_args$target_trait <- null_model$trait
+      if (null_model$trait == "binary") {
+        prep_args$target_case_prop <- mean(null_model$Y)
+      } else {
+        prep_args$target_sd <- stats::sd(null_model$Y)
+      }
+    }
     input <- do.call("prepare_glow_input", prep_args)   # by name, so a debug stack names it
     if (is.null(input)) return(empty_result("skip_empty"))
 
@@ -354,6 +402,7 @@ glow_region_test <- function(gds, region, filter_spec,
         cMAC               = input$cMAC
       ),
       return_weights = return_evidence,
+      omnibus_weights = omnibus_weights,
       verbose = verbose
     )
     result_row <- as.data.frame(glow_result)
@@ -399,6 +448,33 @@ glow_region_test <- function(gds, region, filter_spec,
         Z_standard = Z_standard, Z_SPA = Z_SPA,
         result = glow_result, null_model = null_model, used_spa = used_spa
       )
+      # Metadata belongs to the pre-LD variants, even for a collapsed unit.
+      evidence$z_scale <- z_scale
+      evidence$target_trait <- null_model$trait
+      evidence$target_case_prop <- prep_args$target_case_prop
+      evidence$target_sd <- prep_args$target_sd
+      evidence$b_method <- if (is.null(b_model)) {
+        "function"
+      } else if (inherits(b_model, "glow_B_model")) {
+        .B_primary_method(b_model)
+      } else if (is.null(attr(b_model, "B_method"))) {
+        "beta_method"
+      } else {
+        attr(b_model, "B_method")
+      }
+      evidence$ld_threshold <- ld_threshold
+      evidence$remove_lindep <- remove_lindep
+      details <- glow_result$raw$omni
+      evidence$cct_input_cap <- details$cct_input_cap
+      evidence$cct_endpoints <- details$cct_endpoints
+      evidence$weight_diagnostics <- details$weight_diagnostics
+      evidence$omitted_burden <- details$omitted_burden
+      evidence$omnibus_weights <- omnibus_weights
+      evidence$effective_omnibus_weights <- details$effective_omnibus_weights
+      diploid <- SeqArray::seqSummary(gds, "genotype", verbose = FALSE)$dim[1] == 2L
+      evidence$post_filter$flipped_from_ref <- ifelse(
+        diploid & vset$biallelic, colMeans(vset$G) > 1, NA)
+      evidence$post_filter$counted_frequency <- pmin(colMeans(vset$G), 2 - colMeans(vset$G)) / 2
     }
 
     # 7. Assemble return list
@@ -470,6 +546,24 @@ glow_region_test <- function(gds, region, filter_spec,
 #' @noRd
 .null_or <- function(a, b) if (is.null(a)) b else a
 
+
+# STAAR::STAAR forms G' (y - fitted.values) for unrelated GLMs.
+# Change this difference on a private copy only. Keep the original design,
+# working weights and dispersion (including Gaussian summary.glm residuals).
+# This adapter is for the STAAR call only. Never use it to refit a model.
+.staar_score_model <- function(model, z_scale) {
+  if (z_scale == 1) return(model)
+  if (!inherits(model, "glm") || !isFALSE(model$relatedness) ||
+      !isTRUE(model$family$family %in% c("binomial", "gaussian")) ||
+      !is.numeric(model$y) || !is.numeric(model$fitted.values) ||
+      length(model$y) == 0L || length(model$y) != length(model$fitted.values)) {
+    stop("STAAR score calibration requires an unrelated binomial or Gaussian ",
+         "fit_null_glm model with observed and fitted responses.", call. = FALSE)
+  }
+  model$y <- model$fitted.values + z_scale * (model$y - model$fitted.values)
+  if (any(!is.finite(model$y))) stop("Nonfinite scaled STAAR responses.", call. = FALSE)
+  model
+}
 
 #' Validate a STAAR context list
 #'
