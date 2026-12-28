@@ -531,37 +531,23 @@ test_that("caching stores and reuses results", {
   expect_equal(Sigma1, Sigma2)
 })
 
-test_that("fast path provides speedup for independent variants", {
-  skip_on_cran()
-  # Wall-clock comparison is unreliable on CI runners (variable load + coarse
-  # timer make tiny-op timings noisy); fast-path CORRECTNESS is covered by the
-  # "fast path gives identical results" test above. Run locally only.
-  skip_on_ci()
+test_that("independent variants take the fast path and correlated ones do not", {
+  # The fast path returns the diagonal and skips .mehler_sum(), the sum over all n^2
+  # pairs. Here .mehler_sum() is replaced by a function that stops. The covariance of
+  # independent variants must still come out, and that of correlated variants must not.
+  # The test reads no clock: both paths take a few milliseconds at this size, and their
+  # measured times overlap on a busy machine.
+  skip_if_not_installed("testthat", "3.1.7")   # local_mocked_bindings()
 
   g <- function(x) x^2
   n <- 20
-  MU1 <- rep(1, n)
-  MU2 <- rep(1, n)
-
-  # Identity matrix (independent - fast path)
-  M_identity <- diag(n)
-
-  # Slightly correlated (regular path)
+  MU <- rep(1, n)
   M_corr <- diag(n)
   M_corr[1, 2] <- M_corr[2, 1] <- 0.1
+  before <- GLOWr:::CovM_gXgY(g, MU, MU, diag(n))
 
-  # Time fast path
-  time_fast <- system.time({
-    result_fast <- GLOWr:::CovM_gXgY(g, MU1, MU2, M_identity)
-  })
-
-  # Time regular path
-  time_regular <- system.time({
-    result_regular <- GLOWr:::CovM_gXgY(g, MU1, MU2, M_corr)
-  })
-
-  # Fast path should be faster (it only computes n diagonal elements
-  # instead of n^2 matrix elements)
-  # We expect at least some speedup, though it may not be dramatic for small n
-  expect_lt(time_fast["elapsed"], time_regular["elapsed"] * 1.5)
+  testthat::local_mocked_bindings(
+    .mehler_sum = function(...) stop("the sum over all pairs ran"), .package = "GLOWr")
+  expect_identical(GLOWr:::CovM_gXgY(g, MU, MU, diag(n)), before)
+  expect_error(GLOWr:::CovM_gXgY(g, MU, MU, M_corr), "the sum over all pairs ran")
 })

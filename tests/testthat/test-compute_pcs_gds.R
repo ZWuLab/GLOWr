@@ -487,6 +487,44 @@ test_that("compute_pcs_gds works with multiple GDS files (merge)", {
               info = "Should have variant counts for at least one chromosome")
 })
 
+test_that("compute_pcs_gds merges annotated GDS files and gives the PCs of the plain files", {
+  skip_if_not_installed("SNPRelate")
+  skip_if_not_installed("SeqArray")
+  skip_if_not_installed("gdsfmt")
+
+  tmp_dir <- file.path(tempdir(), "test_multi_annotated")
+  dir.create(tmp_dir, showWarnings = FALSE, recursive = TRUE)
+  on.exit(unlink(tmp_dir, recursive = TRUE), add = TRUE)
+
+  gds_files <- create_test_chr_gds_files(
+    tmp_dir, n_samples = 50, n_variants_per_chr = 100
+  )
+  if (is.null(gds_files)) skip("Could not create test GDS files")
+  run <- function() compute_pcs_gds(gds_files = gds_files, n_pcs = 3L, maf_threshold = 0.01,
+                                    ld_threshold = 0.5, num_thread = 1L, seed = 1L, verbose = 0L)
+  plain <- run()
+
+  # The folder of annotation fields that annotate_gds_favor() writes under
+  # annotation/info, with one numeric field. SeqArray::seqMerge() stops on it when it is
+  # asked to merge the INFO fields.
+  for (f in gds_files) {
+    g <- gdsfmt::openfn.gds(f, readonly = FALSE)
+    folder <- gdsfmt::addfolder.gdsn(gdsfmt::index.gdsn(g, "annotation/info"), "FunctionalAnnotation")
+    n_var <- length(gdsfmt::read.gdsn(gdsfmt::index.gdsn(g, "variant.id")))
+    gdsfmt::add.gdsn(folder, "cadd_phred", val = seq_len(n_var) / n_var, compress = "LZMA_ra",
+                     closezip = TRUE)
+    gdsfmt::closefn.gds(g)
+  }
+  annotated <- run()
+
+  expect_s3_class(annotated, "glow_pcs")
+  expect_identical(annotated$sample.id, plain$sample.id)
+  pc_cols <- setdiff(names(plain), "sample.id")
+  expect_equal(as.matrix(annotated[, pc_cols]), as.matrix(plain[, pc_cols]), tolerance = 1e-10)
+  expect_equal(attr(annotated, "eigenvalues"), attr(plain, "eigenvalues"), tolerance = 1e-10)
+  expect_identical(attr(annotated, "n_variants_used"), attr(plain, "n_variants_used"))
+})
+
 
 # ==============================================================================
 # GROUP 5: OUTPUT SAVING

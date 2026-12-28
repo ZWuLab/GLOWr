@@ -27,7 +27,7 @@ jobs:
       R_KEEP_PKG_SOURCE: yes
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: r-lib/actions/setup-pandoc@v2
 
@@ -36,6 +36,33 @@ jobs:
           r-version: ${{ matrix.config.r }}
           http-user-agent: ${{ matrix.config.http-user-agent }}
           use-public-rspm: true
+
+      # Bioconductor publishes two releases for each version of R. Left alone, the
+      # dependency installer below takes the release that R itself names, which is the
+      # first of the two. That release is frozen, so its packages can stop compiling
+      # against newer CRAN packages. This step asks BiocManager for the current release
+      # for the running version of R and passes it on in R_BIOC_VERSION, which the
+      # installer honors. BiocManager goes to a temporary library, so the step leaves
+      # nothing in the package library. If the release cannot be determined, the step
+      # warns and the installer makes its own choice.
+      - name: Select the current Bioconductor release for this version of R
+        run: |
+          bioc_version <- tryCatch({
+            lib <- tempfile("BiocManager-")
+            dir.create(lib)
+            install.packages("BiocManager", lib = lib, repos = "https://cloud.r-project.org")
+            loadNamespace("BiocManager", lib.loc = lib)
+            as.character(BiocManager::version())
+          }, error = function(e) conditionMessage(e))
+          if (grepl("^[1-9][0-9]*[.][0-9]+$", bioc_version)) {
+            cat("Bioconductor release for R", as.character(getRversion()), "is", bioc_version, "\n")
+            cat("R_BIOC_VERSION=", bioc_version, "\n", sep = "",
+                file = Sys.getenv("GITHUB_ENV"), append = TRUE)
+          } else {
+            cat("::warning::The current Bioconductor release could not be determined (",
+                bioc_version, "). The installer makes its own choice.\n", sep = "")
+          }
+        shell: Rscript {0}
 
       - uses: r-lib/actions/setup-r-dependencies@v2
         with:

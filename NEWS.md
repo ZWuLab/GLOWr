@@ -1,3 +1,33 @@
+# GLOWr 0.4.1
+
+This version corrects `compute_pcs_gds()` and repairs the automated check on Ubuntu. No
+other function changes, and all other results are those of 0.4.0.
+
+- **Principal components from annotated GDS files.** `compute_pcs_gds()` stopped with the
+  message `length(val) > 0L is not TRUE` when it read two or more GDS files that
+  `annotate_gds_favor()` had annotated. The function first merges the files of the
+  chromosomes, and `SeqArray::seqMerge()` cannot merge the folder that holds the
+  annotations. The function now merges the genotypes only, which is all that the principal
+  components need. Annotated files give the same principal components as the same files
+  without annotations. Results for files that worked before are unchanged.
+- **Who is affected.** All earlier versions have this error. In GLOWanalyses it stops the
+  part `compute_pcs` of the step `data_prep`, because the default `pc_source: favor` reads
+  the annotated files. If you cannot update GLOWr, set `pc_source: gds`, which reads the
+  files without annotations.
+- **The check installs the suggested packages from the current Bioconductor release.**
+  The public check of 0.4.0 passed on macOS and on Windows. On Ubuntu it stopped while
+  the suggested packages were installed, before `R CMD check` started. The installer took
+  Bioconductor 3.23, the first of the two releases for R 4.6, and built BiocParallel
+  1.46.0 from source. That version does not compile against BH 1.93.0, the Boost headers
+  that CRAN has carried since December 2026. The check now asks BiocManager for the current
+  release for the running version of R, which is 3.24 for R 4.6 and holds BiocParallel
+  1.48.1, and installs from that release on all three systems.
+- **If BiocParallel does not compile on your machine.** The error is in the file
+  `ipcmutex.cpp` and appears when Bioconductor packages are built from source on Linux.
+  `BiocManager::install()` uses the current release and is not affected. With R 4.6.2,
+  the `pak` installer (0.11.2) takes 3.23 unless the environment variable
+  `R_BIOC_VERSION` is set to `3.24`.
+
 # GLOWr 0.4.0
 
 GLOWr now requires GFisher 0.4.0 or later. `DESCRIPTION` states R 4.3.0 or

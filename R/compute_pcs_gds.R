@@ -82,7 +82,8 @@
 #' \enumerate{
 #'   \item Validate inputs and check SNPRelate/SeqArray availability
 #'   \item Merge chromosome GDS files via \code{SeqArray::seqMerge()} (if
-#'     multiple files; skipped for single file)
+#'     multiple files; skipped for single file). Only the genotypes are merged,
+#'     not the INFO and FORMAT fields, so annotated GDS files are accepted
 #'   \item Convert SeqArray GDS to SNP GDS via \code{SeqArray::seqGDS2SNP()}
 #'   \item LD prune via \code{SNPRelate::snpgdsLDpruning()} with MAF and
 #'     missing rate filtering
@@ -281,7 +282,11 @@ compute_pcs_gds <- function(gds_files,
       message("  Step 1/4: Merging chromosome files...")
     }
     temp_merged <- tempfile(pattern = "glow_pcs_merged_", fileext = ".gds")
-    SeqArray::seqMerge(gds_files, temp_merged, verbose = (verbose >= 2L))
+    # Only the genotypes are merged. The principal components do not read the INFO
+    # and FORMAT fields, and seqMerge() stops on the folder of annotation fields
+    # that annotate_gds_favor() writes (seen with SeqArray 1.42.4).
+    SeqArray::seqMerge(gds_files, temp_merged, info.var = character(0),
+                       fmt.var = character(0), verbose = (verbose >= 2L))
     seq_file <- temp_merged
 
     if (verbose >= 1L) {

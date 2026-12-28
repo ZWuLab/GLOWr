@@ -91,7 +91,8 @@ SNPRelate.
 \enumerate{
 \item Validate inputs and check SNPRelate/SeqArray availability
 \item Merge chromosome GDS files via \code{SeqArray::seqMerge()} (if
-multiple files; skipped for single file)
+multiple files; skipped for single file). Only the genotypes are merged,
+not the INFO and FORMAT fields, so annotated GDS files are accepted
 \item Convert SeqArray GDS to SNP GDS via \code{SeqArray::seqGDS2SNP()}
 \item LD prune via \code{SNPRelate::snpgdsLDpruning()} with MAF and
 missing rate filtering

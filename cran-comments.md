@@ -1,4 +1,4 @@
-# cran-comments for GLOWr 0.4.0
+# cran-comments for GLOWr 0.4.1
 
 ## Test environment
 - R 4.3.3 on x86_64-conda-linux-gnu
@@ -33,7 +33,7 @@ Warning: program compiled against libxml 213 using older 209
 ```
 
 ```
-* checking R code for possible problems ... [19s/19s] NOTE
+* checking R code for possible problems ... [18s/18s] NOTE
 fisher_test_Z: multiple local function definitions for ‘g_fisher’ with
   different formal arguments
 ```
